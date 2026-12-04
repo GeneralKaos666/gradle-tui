@@ -8,6 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use crate::gradle::project::{EntryPoint, Project};
+use nix::sys::signal::{killpg, Signal};
+use nix::unistd::Pid;
+
 use crate::model::{ExitInfo, LogLine, LogStream};
 
 pub const MAX_LINE_BYTES: usize = 32 * 1024;
@@ -49,7 +52,6 @@ pub struct Runner {
     finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     killed: Arc<AtomicBool>,
-    #[allow(dead_code)]
     policy: CancelPolicy,
 }
 
@@ -128,6 +130,12 @@ pub fn build_command(project: &Project, spec: &RunSpec) -> Command {
     command
 }
 
+fn signal_group(pid: i32, signal: Signal) {
+    if pid > 0 {
+        let _ = killpg(Pid::from_raw(pid), signal);
+    }
+}
+
 pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &Sender<RunnerMsg>) {
     let mut reader = BufReader::new(&mut reader);
     let mut buffer = Vec::new();
@@ -160,6 +168,33 @@ pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &Sender<RunnerMs
 }
 
 impl Runner {
+    pub fn cancel(&self) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        signal_group(self.pid, Signal::SIGINT);
+
+        let pid = self.pid;
+        let finished = Arc::clone(&self.finished);
+        let killed = Arc::clone(&self.killed);
+        let policy = self.policy;
+        thread::spawn(move || {
+            thread::sleep(policy.int_grace);
+            if finished.load(Ordering::SeqCst) {
+                return;
+            }
+            signal_group(pid, Signal::SIGTERM);
+            thread::sleep(policy.term_grace);
+            if !finished.load(Ordering::SeqCst) {
+                signal_group(pid, Signal::SIGKILL);
+                killed.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+
     pub fn pid(&self) -> i32 {
         self.pid
     }
@@ -411,5 +446,68 @@ mod run_tests {
         let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
         let msgs: Vec<_> = rx.iter().collect();
         assert!(matches!(&msgs[0], RunnerMsg::FailedToStart(_)));
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+    use std::time::Duration;
+
+    fn shim(dir: &TempDir, body: &str) -> Project {
+        let path = dir.path().join("gradle");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath(path) }
+    }
+
+    fn start(project: &Project) -> (Runner, std::sync::mpsc::Receiver<RunnerMsg>) {
+        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        Runner::spawn(project, &spec, CancelPolicy::fast()).unwrap()
+    }
+
+    fn finished(rx: &std::sync::mpsc::Receiver<RunnerMsg>) -> ExitInfo {
+        for msg in rx {
+            if let RunnerMsg::Finished(e) = msg { return e; }
+        }
+        panic!("no finished message");
+    }
+
+    #[test]
+    fn sigint_stops_a_cooperative_child() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "trap 'exit 130' INT\nsleep 10");
+        let (runner, rx) = start(&project);
+        std::thread::sleep(Duration::from_millis(100));
+        runner.cancel();
+        let exit = finished(&rx);
+        assert!(exit.cancelled);
+        assert!(!exit.killed);
+        assert_eq!(exit.code, Some(130));
+    }
+
+    #[test]
+    fn escalates_to_sigkill_when_child_ignores_signals() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "trap '' INT TERM\nwhile true; do sleep 1; done");
+        let (runner, rx) = start(&project);
+        std::thread::sleep(Duration::from_millis(100));
+        runner.cancel();
+        let exit = finished(&rx);
+        assert!(exit.cancelled);
+        assert!(exit.killed);
+        assert_eq!(exit.signal, Some(9));
+        assert_eq!(exit.code, None);
+    }
+
+    #[test]
+    fn runner_exposes_child_pid() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "sleep 0.2");
+        let (runner, _rx) = start(&project);
+        assert!(runner.pid() > 0);
     }
 }
