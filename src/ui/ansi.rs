@@ -30,7 +30,11 @@ fn color_256(index: u8) -> Color {
             let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
             Color::Rgb(level(r), level(g), level(b))
         }
-        _ => Color::Rgb(index.saturating_sub(232) * 10, index.saturating_sub(232) * 10, index.saturating_sub(232) * 10),
+        _ => Color::Rgb(
+            index.saturating_sub(232) * 10,
+            index.saturating_sub(232) * 10,
+            index.saturating_sub(232) * 10,
+        ),
     }
 }
 
@@ -66,7 +70,11 @@ fn apply_sgr(style: &mut Style, params: &str) {
                         5 => {
                             if let Some(value) = numbers.get(index + 2) {
                                 let color = color_256(*value as u8);
-                                if is_fg { style.fg = Some(color) } else { style.bg = Some(color) }
+                                if is_fg {
+                                    style.fg = Some(color)
+                                } else {
+                                    style.bg = Some(color)
+                                }
                             }
                             consumed = 3;
                         }
@@ -77,7 +85,11 @@ fn apply_sgr(style: &mut Style, params: &str) {
                                     numbers[index + 3] as u8,
                                     numbers[index + 4] as u8,
                                 );
-                                if is_fg { style.fg = Some(color) } else { style.bg = Some(color) }
+                                if is_fg {
+                                    style.fg = Some(color)
+                                } else {
+                                    style.bg = Some(color)
+                                }
                             }
                             consumed = 5;
                         }

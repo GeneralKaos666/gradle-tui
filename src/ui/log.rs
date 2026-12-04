@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use ratatui::Frame;
 
 use crate::app::App;
 use crate::ui::ansi;
@@ -139,8 +139,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::*;
     use crate::ui::test_util::buffer_text;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     fn render(app: &App, w: u16, h: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -155,7 +155,10 @@ mod tests {
             log.push(line.as_bytes().to_vec());
         }
         assert_eq!(log.len(), 3);
-        assert_eq!(log.visible(10), vec![b"b".as_slice(), b"c".as_slice(), b"d".as_slice()]);
+        assert_eq!(
+            log.visible(10),
+            vec![b"b".as_slice(), b"c".as_slice(), b"d".as_slice()]
+        );
     }
 
     #[test]
@@ -186,7 +189,10 @@ mod tests {
         let mut log = LogBuffer::new(10);
         log.push(b"10%\r20%\r30%".to_vec());
         assert_eq!(log.len(), 3);
-        assert_eq!(log.visible(3), vec![b"10%".as_slice(), b"20%".as_slice(), b"30%".as_slice()]);
+        assert_eq!(
+            log.visible(3),
+            vec![b"10%".as_slice(), b"20%".as_slice(), b"30%".as_slice()]
+        );
     }
 
     #[test]
@@ -209,7 +215,9 @@ mod tests {
     #[test]
     fn scrolled_log_shows_offset_hint() {
         let mut app = App::new();
-        for i in 0..50 { app.log.push(format!("line{i}").into_bytes()); }
+        for i in 0..50 {
+            app.log.push(format!("line{i}").into_bytes());
+        }
         app.log.scroll_up(3);
         let text = render(&app, 60, 12);
         assert!(text.contains("line46"), "got:\n{text}");

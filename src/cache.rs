@@ -64,12 +64,7 @@ impl Cache {
         Some(file.list)
     }
 
-    pub fn store(
-        &self,
-        root: &Path,
-        entry: &EntryPoint,
-        list: &TaskList,
-    ) -> anyhow::Result<()> {
+    pub fn store(&self, root: &Path, entry: &EntryPoint, list: &TaskList) -> anyhow::Result<()> {
         let file = CacheFile {
             schema: 1,
             entry: entry.label(),
@@ -84,8 +79,7 @@ impl Cache {
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_vec(&file)?)
             .with_context(|| format!("writing cache {}", tmp.display()))?;
-        fs::rename(&tmp, &path)
-            .with_context(|| format!("moving cache into {}", path.display()))?;
+        fs::rename(&tmp, &path).with_context(|| format!("moving cache into {}", path.display()))?;
         Ok(())
     }
 }
@@ -219,9 +213,18 @@ mod smoke_tests {
         )
         .unwrap();
         let cache = Cache::user();
-        eprintln!("path={} exists={}", cache.path(&project.root).display(), cache.path(&project.root).exists());
+        eprintln!(
+            "path={} exists={}",
+            cache.path(&project.root).display(),
+            cache.path(&project.root).exists()
+        );
         eprintln!("entry={}", project.entry.label());
         eprintln!("fingerprint={:?}", fingerprint(&project.root));
-        eprintln!("loaded={:?}", cache.load(&project.root, &project.entry).map(|list| list.tasks.len()));
+        eprintln!(
+            "loaded={:?}",
+            cache
+                .load(&project.root, &project.entry)
+                .map(|list| list.tasks.len())
+        );
     }
 }

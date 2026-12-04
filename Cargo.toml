@@ -1,4 +1,6 @@
 [package]
+description = "A terminal UI for running Gradle tasks"
+license = "MIT"
 name = "gradle-tui"
 version = "0.1.0"
 edition = "2024"

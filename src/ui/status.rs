@@ -1,7 +1,7 @@
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::Frame;
 
 use crate::app::{App, Focus, State};
 
@@ -9,7 +9,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
     match &app.command {
         Some(command) => spans.push(Span::raw(format!("$ {command}"))),
-        None => spans.push(Span::styled("no command yet", Style::default().fg(Color::DarkGray))),
+        None => spans.push(Span::styled(
+            "no command yet",
+            Style::default().fg(Color::DarkGray),
+        )),
     }
 
     if matches!(app.state, State::Running | State::Cancelling) {
@@ -28,7 +31,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     if let Some(exit) = app.exit {
         if exit.cancelled {
-            let label = if exit.killed { "  cancelled (killed)" } else { "  cancelled" };
+            let label = if exit.killed {
+                "  cancelled (killed)"
+            } else {
+                "  cancelled"
+            };
             spans.push(Span::styled(label, Style::default().fg(Color::Yellow)));
         } else if let Some(code) = exit.code {
             let color = if code == 0 { Color::Green } else { Color::Red };
@@ -65,8 +72,8 @@ mod tests {
     use super::*;
     use crate::model::ExitInfo;
     use crate::ui::test_util::buffer_text;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     fn app() -> App {
         let mut app = App::new();
@@ -90,7 +97,12 @@ mod tests {
     #[test]
     fn shows_exit_code_after_a_run() {
         let mut a = app();
-        a.exit = Some(ExitInfo { code: Some(0), signal: None, cancelled: false, killed: false });
+        a.exit = Some(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
         let text = render(&a, 80, 3);
         assert!(text.contains("exit 0"), "got:\n{text}");
     }
@@ -98,7 +110,12 @@ mod tests {
     #[test]
     fn shows_cancelled_state() {
         let mut a = app();
-        a.exit = Some(ExitInfo { code: Some(130), signal: None, cancelled: true, killed: false });
+        a.exit = Some(ExitInfo {
+            code: Some(130),
+            signal: None,
+            cancelled: true,
+            killed: false,
+        });
         let text = render(&a, 80, 3);
         assert!(text.contains("cancelled"), "got:\n{text}");
     }

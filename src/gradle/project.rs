@@ -22,10 +22,9 @@ impl EntryPoint {
             EntryPoint::Wrapper(path) | EntryPoint::OnPath(path) => {
                 (path.as_os_str().to_os_string(), Vec::new())
             }
-            EntryPoint::WrapperViaSh(path) => (
-                OsString::from("sh"),
-                vec![path.as_os_str().to_os_string()],
-            ),
+            EntryPoint::WrapperViaSh(path) => {
+                (OsString::from("sh"), vec![path.as_os_str().to_os_string()])
+            }
         }
     }
 }
@@ -153,7 +152,10 @@ mod tests {
     #[test]
     fn returns_none_when_no_entry_exists() {
         let dir = TempDir::new().unwrap();
-        assert_eq!(find_entry(dir.path(), Some(OsStr::new("/nonexistent"))), None);
+        assert_eq!(
+            find_entry(dir.path(), Some(OsStr::new("/nonexistent"))),
+            None
+        );
     }
 
     #[test]

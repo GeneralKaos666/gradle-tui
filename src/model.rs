@@ -160,7 +160,11 @@ mod tests {
         let list = parsed();
         assert_eq!(list.tasks.len(), 4);
         assert_eq!(list.gradle_version.as_deref(), Some("9.9.3"));
-        let app = list.tasks.iter().find(|t| t.name == "assembleDebug").unwrap();
+        let app = list
+            .tasks
+            .iter()
+            .find(|t| t.name == "assembleDebug")
+            .unwrap();
         assert_eq!(app.group.as_deref(), Some("build"));
         assert_eq!(app.description, None);
     }
@@ -181,7 +185,11 @@ mod tests {
     #[test]
     fn subproject_task_display_name_is_path() {
         let list = parsed();
-        let app = list.tasks.iter().find(|t| t.name == "assembleDebug").unwrap();
+        let app = list
+            .tasks
+            .iter()
+            .find(|t| t.name == "assembleDebug")
+            .unwrap();
         assert_eq!(app.display_name(), ":app:assembleDebug");
     }
 
@@ -211,7 +219,11 @@ mod tests {
     #[test]
     fn filter_is_case_insensitive_and_fuzzy() {
         let list = parsed();
-        let hits: Vec<&str> = list.filter("adbg").iter().map(|t| t.name.as_str()).collect();
+        let hits: Vec<&str> = list
+            .filter("adbg")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
         assert_eq!(hits, vec!["assembleDebug"]);
         assert!(list.filter("zzz").is_empty());
     }
@@ -223,14 +235,22 @@ mod tests {
           {"projectPath":":app","name":"bootstrap","path":":app:bootstrap","group":"app","description":"prints :help text","internal":false}]}"#;
         let mut list = TaskList::from_json(dump.as_bytes()).unwrap();
         list.sorted();
-        let hits: Vec<&str> = list.filter(":help").iter().map(|t| t.name.as_str()).collect();
+        let hits: Vec<&str> = list
+            .filter(":help")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
         assert_eq!(hits, vec!["help", "bootstrap"]);
     }
 
     #[test]
     fn filter_matches_description() {
         let list = parsed();
-        let hits: Vec<&str> = list.filter("assembles").iter().map(|t| t.name.as_str()).collect();
+        let hits: Vec<&str> = list
+            .filter("assembles")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
         assert_eq!(hits, vec!["assemble"]);
     }
 }

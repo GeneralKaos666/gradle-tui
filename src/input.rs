@@ -87,53 +87,138 @@ pub fn map_key(key: KeyEvent, mode: InputMode) -> Option<Action> {
 mod tests {
     use super::*;
 
-    fn key(code: KeyCode) -> KeyEvent { KeyEvent::new(code, KeyModifiers::NONE) }
-    fn ctrl(c: char) -> KeyEvent { KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL) }
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
 
     #[test]
     fn normal_navigation_and_commands_map() {
-        assert_eq!(map_key(key(KeyCode::Char('j')), InputMode::Normal), Some(Action::Down));
-        assert_eq!(map_key(key(KeyCode::Char('k')), InputMode::Normal), Some(Action::Up));
-        assert_eq!(map_key(key(KeyCode::Enter), InputMode::Normal), Some(Action::RunSelected));
-        assert_eq!(map_key(key(KeyCode::Char('/')), InputMode::Normal), Some(Action::OpenFilter));
-        assert_eq!(map_key(key(KeyCode::Char('?')), InputMode::Normal), Some(Action::OpenHelp));
-        assert_eq!(map_key(key(KeyCode::Char('q')), InputMode::Normal), Some(Action::Quit));
-        assert_eq!(map_key(key(KeyCode::Char('a')), InputMode::Normal), Some(Action::OpenArgs));
-        assert_eq!(map_key(key(KeyCode::Char('c')), InputMode::Normal), Some(Action::CancelBuild));
-        assert_eq!(map_key(key(KeyCode::Char('r')), InputMode::Normal), Some(Action::Rerun));
-        assert_eq!(map_key(key(KeyCode::Char('t')), InputMode::Normal), Some(Action::ToggleInternal));
-        assert_eq!(map_key(key(KeyCode::Char('R')), InputMode::Normal), Some(Action::Refresh));
-        assert_eq!(map_key(key(KeyCode::Char('f')), InputMode::Normal), Some(Action::ToggleFollow));
-        assert_eq!(map_key(key(KeyCode::Tab), InputMode::Normal), Some(Action::ToggleFocus));
-        assert_eq!(map_key(key(KeyCode::Char('g')), InputMode::Normal), Some(Action::Top));
-        assert_eq!(map_key(key(KeyCode::Char('G')), InputMode::Normal), Some(Action::Bottom));
+        assert_eq!(
+            map_key(key(KeyCode::Char('j')), InputMode::Normal),
+            Some(Action::Down)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('k')), InputMode::Normal),
+            Some(Action::Up)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Enter), InputMode::Normal),
+            Some(Action::RunSelected)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('/')), InputMode::Normal),
+            Some(Action::OpenFilter)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('?')), InputMode::Normal),
+            Some(Action::OpenHelp)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('q')), InputMode::Normal),
+            Some(Action::Quit)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('a')), InputMode::Normal),
+            Some(Action::OpenArgs)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('c')), InputMode::Normal),
+            Some(Action::CancelBuild)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('r')), InputMode::Normal),
+            Some(Action::Rerun)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('t')), InputMode::Normal),
+            Some(Action::ToggleInternal)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('R')), InputMode::Normal),
+            Some(Action::Refresh)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('f')), InputMode::Normal),
+            Some(Action::ToggleFollow)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Tab), InputMode::Normal),
+            Some(Action::ToggleFocus)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('g')), InputMode::Normal),
+            Some(Action::Top)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('G')), InputMode::Normal),
+            Some(Action::Bottom)
+        );
     }
 
     #[test]
     fn ctrl_c_is_an_interrupt_not_a_quit() {
-        assert_eq!(map_key(ctrl('c'), InputMode::Normal), Some(Action::Interrupt));
+        assert_eq!(
+            map_key(ctrl('c'), InputMode::Normal),
+            Some(Action::Interrupt)
+        );
     }
 
     #[test]
     fn filter_mode_types_printable_chars() {
-        assert_eq!(map_key(key(KeyCode::Char('a')), InputMode::Filter), Some(Action::FilterChar('a')));
-        assert_eq!(map_key(key(KeyCode::Backspace), InputMode::Filter), Some(Action::Backspace));
-        assert_eq!(map_key(key(KeyCode::Esc), InputMode::Filter), Some(Action::CloseInput));
-        assert_eq!(map_key(key(KeyCode::Enter), InputMode::Filter), Some(Action::RunSelected));
-        assert_eq!(map_key(key(KeyCode::Char('q')), InputMode::Filter), Some(Action::FilterChar('q')));
+        assert_eq!(
+            map_key(key(KeyCode::Char('a')), InputMode::Filter),
+            Some(Action::FilterChar('a'))
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Backspace), InputMode::Filter),
+            Some(Action::Backspace)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Esc), InputMode::Filter),
+            Some(Action::CloseInput)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Enter), InputMode::Filter),
+            Some(Action::RunSelected)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('q')), InputMode::Filter),
+            Some(Action::FilterChar('q'))
+        );
     }
 
     #[test]
     fn args_mode_confirms_and_cancels() {
-        assert_eq!(map_key(key(KeyCode::Enter), InputMode::Args), Some(Action::ConfirmArgs));
-        assert_eq!(map_key(key(KeyCode::Esc), InputMode::Args), Some(Action::CloseInput));
-        assert_eq!(map_key(key(KeyCode::Char('#')), InputMode::Args), Some(Action::FilterChar('#')));
+        assert_eq!(
+            map_key(key(KeyCode::Enter), InputMode::Args),
+            Some(Action::ConfirmArgs)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Esc), InputMode::Args),
+            Some(Action::CloseInput)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('#')), InputMode::Args),
+            Some(Action::FilterChar('#'))
+        );
     }
 
     #[test]
     fn help_mode_closes_on_escape_q_and_question_mark() {
-        assert_eq!(map_key(key(KeyCode::Esc), InputMode::Help), Some(Action::CloseHelp));
-        assert_eq!(map_key(key(KeyCode::Char('q')), InputMode::Help), Some(Action::CloseHelp));
-        assert_eq!(map_key(key(KeyCode::Char('?')), InputMode::Help), Some(Action::CloseHelp));
+        assert_eq!(
+            map_key(key(KeyCode::Esc), InputMode::Help),
+            Some(Action::CloseHelp)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('q')), InputMode::Help),
+            Some(Action::CloseHelp)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('?')), InputMode::Help),
+            Some(Action::CloseHelp)
+        );
     }
 }

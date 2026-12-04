@@ -1,8 +1,8 @@
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
 use crate::app::App;
@@ -83,14 +83,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ];
         if desc_width > 2
-            && let Some(description) = &task.description {
-                let pad = name_width.saturating_sub(task.display_name().len()) + 2;
-                spans.push(Span::raw(" ".repeat(pad)));
-                spans.push(Span::styled(
-                    truncate(description, desc_width),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
+            && let Some(description) = &task.description
+        {
+            let pad = name_width.saturating_sub(task.display_name().len()) + 2;
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::styled(
+                truncate(description, desc_width),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
         if index == app.selected {
             rows.push(Line::from(spans).style(Style::default().bg(Color::DarkGray)));
         } else {
@@ -119,11 +120,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         0
     };
-    let visible: Vec<Line> = rows
-        .into_iter()
-        .skip(start)
-        .take(content_height)
-        .collect();
+    let visible: Vec<Line> = rows.into_iter().skip(start).take(content_height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
 
     if inner.height > 1 {
@@ -150,8 +147,8 @@ mod tests {
     use crate::app::{App, State};
     use crate::model::TaskList;
     use crate::ui::test_util::buffer_text;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     const TASKS: &str = r#"{"schema":1,"root":"/p","tasks":[
       {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"Assembles the outputs","internal":false},

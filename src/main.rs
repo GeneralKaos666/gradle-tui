@@ -7,21 +7,23 @@ mod ui;
 
 use std::io::Stdout;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
+use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyEvent};
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::cursor::{Hide, Show};
-use ratatui::backend::CrosstermBackend;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::app::{App, Control, State};
 use crate::cache::Cache;
-use crate::gradle::discovery::{discover, DiscoveryOutput};
+use crate::gradle::discovery::{DiscoveryOutput, discover};
 use crate::gradle::project::find_project;
 use crate::gradle::runner::{CancelPolicy, Runner, RunnerMsg};
 use crate::input::map_key;
@@ -85,19 +87,21 @@ fn install_panic_hook() {
 }
 
 fn spawn_input_thread(tx: Sender<KeyEvent>) {
-    thread::spawn(move || loop {
-        match event::poll(Duration::from_millis(100)) {
-            Ok(true) => match event::read() {
-                Ok(Event::Key(key)) => {
-                    if tx.send(key).is_err() {
-                        break;
+    thread::spawn(move || {
+        loop {
+            match event::poll(Duration::from_millis(100)) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Key(key)) => {
+                        if tx.send(key).is_err() {
+                            break;
+                        }
                     }
-                }
-                Ok(_) => {}
+                    Ok(_) => {}
+                    Err(_) => break,
+                },
+                Ok(false) => {}
                 Err(_) => break,
-            },
-            Ok(false) => {}
-            Err(_) => break,
+            }
         }
     });
 }
@@ -109,11 +113,13 @@ fn spawn_discovery(
     tx: Sender<anyhow::Result<DiscoveryOutput>>,
 ) {
     thread::spawn(move || {
-        if !force
-            && let Some(list) = cache.load(&project.root, &project.entry) {
-                let _ = tx.send(Ok(DiscoveryOutput { list, warning: None }));
-                return;
-            }
+        if !force && let Some(list) = cache.load(&project.root, &project.entry) {
+            let _ = tx.send(Ok(DiscoveryOutput {
+                list,
+                warning: None,
+            }));
+            return;
+        }
         let result = discover(&project);
         if let Ok(output) = &result {
             let _ = cache.store(&project.root, &project.entry, &output.list);
@@ -198,9 +204,10 @@ fn run_tui(start: PathBuf) -> Result<()> {
             }
 
             if matches!(app.state, State::Cancelling)
-                && let Some(active) = &runner {
-                    active.cancel();
-                }
+                && let Some(active) = &runner
+            {
+                active.cancel();
+            }
 
             if let Some(spec) = app.take_pending_run() {
                 match &app.project {
@@ -209,9 +216,9 @@ fn run_tui(start: PathBuf) -> Result<()> {
                             runner = Some(spawned);
                             runner_rx = Some(rx);
                         }
-                        Err(error) => app.handle_runner_msg(RunnerMsg::FailedToStart(
-                            error.to_string(),
-                        )),
+                        Err(error) => {
+                            app.handle_runner_msg(RunnerMsg::FailedToStart(error.to_string()))
+                        }
                     },
                     None => app.handle_runner_msg(RunnerMsg::FailedToStart(
                         "no gradle project loaded".to_string(),
@@ -225,9 +232,10 @@ fn run_tui(start: PathBuf) -> Result<()> {
                 Ok(key) => {
                     let mode = app.mode();
                     if let Some(action) = map_key(key, mode)
-                        && matches!(app.apply(action), Control::Quit) {
-                            break;
-                        }
+                        && matches!(app.apply(action), Control::Quit)
+                    {
+                        break;
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if app.is_running() {

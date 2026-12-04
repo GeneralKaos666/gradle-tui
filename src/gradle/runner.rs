@@ -1,14 +1,14 @@
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
 use crate::gradle::project::{EntryPoint, Project};
-use nix::sys::signal::{killpg, Signal};
+use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
 use crate::model::{ExitInfo, LogLine, LogStream};
@@ -107,7 +107,8 @@ pub fn tokenize_args(input: &str) -> anyhow::Result<Vec<String>> {
     Ok(args)
 }
 
-const SAFE_SHELL_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=@%+,^~-";
+const SAFE_SHELL_CHARS: &str =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=@%+,^~-";
 
 pub fn shell_quote(value: &str) -> String {
     if value.chars().all(|c| SAFE_SHELL_CHARS.contains(c)) {
@@ -351,7 +352,10 @@ mod tests {
     #[test]
     fn renders_sh_wrapper_and_display_quotes_spaces() {
         let entry = EntryPoint::WrapperViaSh(PathBuf::from("/p/gradlew"));
-        let spec = RunSpec { task_path: "run".into(), extra_args: vec!["-Pmsg=two words".into()] };
+        let spec = RunSpec {
+            task_path: "run".into(),
+            extra_args: vec!["-Pmsg=two words".into()],
+        };
         assert_eq!(
             render_command(&entry, &spec),
             "sh ./gradlew run '-Pmsg=two words'"
@@ -370,11 +374,17 @@ mod run_tests {
         let path = dir.path().join("gradle");
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath(path) }
+        Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath(path),
+        }
     }
 
     fn run(project: &Project) -> Vec<RunnerMsg> {
-        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
         let (runner, rx) = Runner::spawn(project, &spec, CancelPolicy::fast()).unwrap();
         let mut msgs = Vec::new();
         for msg in rx {
@@ -385,10 +395,14 @@ mod run_tests {
     }
 
     fn text(msgs: &[RunnerMsg], stream: LogStream) -> Vec<String> {
-        msgs.iter().filter_map(|m| match m {
-            RunnerMsg::Log(l) if l.stream == stream => Some(String::from_utf8_lossy(&l.bytes).to_string()),
-            _ => None,
-        }).collect()
+        msgs.iter()
+            .filter_map(|m| match m {
+                RunnerMsg::Log(l) if l.stream == stream => {
+                    Some(String::from_utf8_lossy(&l.bytes).to_string())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -398,8 +412,22 @@ mod run_tests {
         let msgs = run(&project);
         assert_eq!(text(&msgs, LogStream::Stdout), vec!["hello", "bye"]);
         assert_eq!(text(&msgs, LogStream::Stderr), vec!["oops"]);
-        let finished = msgs.iter().find_map(|m| match m { RunnerMsg::Finished(e) => Some(*e), _ => None }).unwrap();
-        assert_eq!(finished, ExitInfo { code: Some(7), signal: None, cancelled: false, killed: false });
+        let finished = msgs
+            .iter()
+            .find_map(|m| match m {
+                RunnerMsg::Finished(e) => Some(*e),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            finished,
+            ExitInfo {
+                code: Some(7),
+                signal: None,
+                cancelled: false,
+                killed: false
+            }
+        );
     }
 
     #[test]
@@ -408,8 +436,14 @@ mod run_tests {
             root: std::path::PathBuf::from("/tmp/proj"),
             entry: EntryPoint::Wrapper(std::path::PathBuf::from("/tmp/proj/gradlew")),
         };
-        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
-        assert_eq!(build_command(&project, &spec).get_current_dir(), Some(std::path::Path::new("/tmp/proj")));
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
+        assert_eq!(
+            build_command(&project, &spec).get_current_dir(),
+            Some(std::path::Path::new("/tmp/proj"))
+        );
     }
 
     #[test]
@@ -419,7 +453,10 @@ mod run_tests {
         let msgs = run(&project);
         match &msgs[0] {
             RunnerMsg::Spawned { command } => {
-                assert!(command.starts_with(&project.entry.label()), "got: {command}");
+                assert!(
+                    command.starts_with(&project.entry.label()),
+                    "got: {command}"
+                );
                 assert!(command.ends_with(" build"), "got: {command}");
             }
             other => panic!("first message was {other:?}"),
@@ -432,7 +469,10 @@ mod run_tests {
         let project = shim(&dir, r"printf '\033[31mred\033[0m\n'");
         let msgs = run(&project);
         let lines = text(&msgs, LogStream::Stdout);
-        assert!(lines[0].contains("\u{1b}[31mred\u{1b}[0m"), "got: {lines:?}");
+        assert!(
+            lines[0].contains("\u{1b}[31mred\u{1b}[0m"),
+            "got: {lines:?}"
+        );
     }
 
     #[test]
@@ -442,7 +482,11 @@ mod run_tests {
         let msgs = run(&project);
         let line = &text(&msgs, LogStream::Stdout)[0];
         assert!(line.len() <= MAX_LINE_BYTES + 32, "len {}", line.len());
-        assert!(line.ends_with("[truncated]"), "got tail {:?}", &line[line.len()-20..]);
+        assert!(
+            line.ends_with("[truncated]"),
+            "got tail {:?}",
+            &line[line.len() - 20..]
+        );
     }
 
     #[test]
@@ -456,8 +500,14 @@ mod run_tests {
     #[test]
     fn reports_spawn_failure() {
         let dir = TempDir::new().unwrap();
-        let project = Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath("/nonexistent/gradle".into()) };
-        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath("/nonexistent/gradle".into()),
+        };
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
         let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
         let msgs: Vec<_> = rx.iter().collect();
         assert!(matches!(&msgs[0], RunnerMsg::FailedToStart(_)));
@@ -469,24 +519,32 @@ mod cancel_tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
     use std::time::Duration;
+    use tempfile::TempDir;
 
     fn shim(dir: &TempDir, body: &str) -> Project {
         let path = dir.path().join("gradle");
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath(path) }
+        Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath(path),
+        }
     }
 
     fn start(project: &Project) -> (Runner, std::sync::mpsc::Receiver<RunnerMsg>) {
-        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
         Runner::spawn(project, &spec, CancelPolicy::fast()).unwrap()
     }
 
     fn finished(rx: &std::sync::mpsc::Receiver<RunnerMsg>) -> ExitInfo {
         for msg in rx {
-            if let RunnerMsg::Finished(e) = msg { return e; }
+            if let RunnerMsg::Finished(e) = msg {
+                return e;
+            }
         }
         panic!("no finished message");
     }

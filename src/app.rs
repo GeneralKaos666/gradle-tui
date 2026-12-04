@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use crate::gradle::discovery::DiscoveryOutput;
 use crate::gradle::project::Project;
-use crate::gradle::runner::{tokenize_args, RunSpec, RunnerMsg};
+use crate::gradle::runner::{RunSpec, RunnerMsg, tokenize_args};
 use crate::input::{Action, InputMode};
 use crate::model::{ExitInfo, Task, TaskList};
 use crate::ui::log::LogBuffer;
@@ -117,7 +117,9 @@ impl App {
     }
 
     fn selected_path(&self) -> Option<String> {
-        self.filtered().get(self.selected).map(|task| task.path.clone())
+        self.filtered()
+            .get(self.selected)
+            .map(|task| task.path.clone())
     }
 
     fn start_run(&mut self, spec: RunSpec) {
@@ -407,7 +409,9 @@ mod tests {
     fn filter_narrows_the_visible_list() {
         let mut app = app();
         app.apply(Action::OpenFilter);
-        for c in "test".chars() { app.apply(Action::FilterChar(c)); }
+        for c in "test".chars() {
+            app.apply(Action::FilterChar(c));
+        }
         assert_eq!(app.mode(), InputMode::Filter);
         assert_eq!(app.filtered().len(), 1);
         app.apply(Action::CloseInput);
@@ -419,16 +423,27 @@ mod tests {
     fn enter_while_running_is_refused() {
         let mut app = app();
         app.state = State::Running;
-        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
         app.apply(Action::RunSelected);
-        assert!(app.notice.as_deref().unwrap_or("").contains("already running"));
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("already running")
+        );
     }
 
     #[test]
     fn interrupt_while_running_cancels_instead_of_quitting() {
         let mut app = app();
         app.state = State::Running;
-        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
         let control = app.apply(Action::Interrupt);
         assert!(matches!(control, Control::Continue));
         assert!(matches!(app.state, State::Cancelling));
@@ -438,10 +453,18 @@ mod tests {
     fn quit_asks_for_confirmation_while_running() {
         let mut app = app();
         app.state = State::Running;
-        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
         let control = app.apply(Action::Quit);
         assert!(matches!(control, Control::Continue));
-        assert!(app.notice.as_deref().unwrap_or("").contains("press q again"));
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("press q again")
+        );
         let again = app.apply(Action::Quit);
         assert!(matches!(again, Control::Quit));
     }
@@ -450,9 +473,20 @@ mod tests {
     fn finished_run_is_recorded_and_output_kept() {
         let mut app = app();
         app.state = State::Running;
-        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
-        app.handle_runner_msg(RunnerMsg::Log(LogLine { stream: LogStream::Stdout, bytes: b"hi".to_vec() }));
-        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo { code: Some(0), signal: None, cancelled: false, killed: false }));
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::Log(LogLine {
+            stream: LogStream::Stdout,
+            bytes: b"hi".to_vec(),
+        }));
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
         assert!(matches!(app.state, State::Browsing));
         assert_eq!(app.log.len(), 1);
         assert_eq!(app.last_run.as_ref().unwrap().task_path, ":app:test");
@@ -471,7 +505,10 @@ mod tests {
     #[test]
     fn rerun_uses_last_task_and_args() {
         let mut app = app();
-        app.last_run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec!["--info".into()] });
+        app.last_run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
         app.apply(Action::Rerun);
         assert_eq!(app.run.as_ref().unwrap().task_path, ":app:test");
         assert_eq!(app.run.as_ref().unwrap().extra_args, vec!["--info"]);
@@ -481,7 +518,10 @@ mod tests {
     #[test]
     fn args_prompt_starts_from_last_args_and_splits_on_confirm() {
         let mut app = app();
-        app.last_run = Some(RunSpec { task_path: ":assemble".into(), extra_args: vec!["--info".into()] });
+        app.last_run = Some(RunSpec {
+            task_path: ":assemble".into(),
+            extra_args: vec!["--info".into()],
+        });
         app.apply(Action::OpenArgs);
         assert_eq!(app.args_input.as_deref(), Some("--info"));
         app.args_input = Some("--offline -Pfoo=bar".into());

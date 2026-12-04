@@ -6,8 +6,8 @@ pub mod tasks;
 #[cfg(test)]
 pub mod test_util;
 
-use ratatui::layout::{Constraint, Layout};
 use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout};
 
 use crate::app::App;
 
@@ -59,8 +59,8 @@ mod tests {
     use super::*;
     use crate::app::Failure;
     use crate::ui::test_util::buffer_text;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     #[test]
     fn failure_state_shows_title_body_and_hint() {

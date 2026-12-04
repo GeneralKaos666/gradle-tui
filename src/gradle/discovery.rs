@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 
 use crate::gradle::project::Project;
 use crate::model::{Task, TaskList};
@@ -97,11 +97,7 @@ pub fn parse_tasks_text(text: &str) -> TaskList {
         }
         let next_is_underline = lines
             .get(index + 1)
-            .map(|next| {
-                !next.is_empty()
-                    && next.chars().all(|c| c == '-')
-                    && !line.contains(" - ")
-            })
+            .map(|next| !next.is_empty() && next.chars().all(|c| c == '-') && !line.contains(" - "))
             .unwrap_or(false);
         if next_is_underline {
             let header = line.trim();
@@ -166,7 +162,12 @@ pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
     let output = Command::new(program)
         .current_dir(&project.root)
         .args(prefix)
-        .args(["tasks", "--all", "--console=plain", "--no-configuration-cache"])
+        .args([
+            "tasks",
+            "--all",
+            "--console=plain",
+            "--no-configuration-cache",
+        ])
         .output()
         .context("failed to start gradle tasks")?;
     if !output.status.success() {
@@ -183,7 +184,10 @@ pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
 
 pub fn discover(project: &Project) -> anyhow::Result<DiscoveryOutput> {
     match run_dump(project) {
-        Ok(list) => Ok(DiscoveryOutput { list, warning: None }),
+        Ok(list) => Ok(DiscoveryOutput {
+            list,
+            warning: None,
+        }),
         Err(dump_error) => match run_fallback(project) {
             Ok(list) => Ok(DiscoveryOutput {
                 list,
@@ -191,9 +195,9 @@ pub fn discover(project: &Project) -> anyhow::Result<DiscoveryOutput> {
                     "task dump failed ({dump_error:#}); fell back to tasks --all"
                 )),
             }),
-            Err(fallback_error) => bail!(
-                "task discovery failed.\ndump: {dump_error:#}\nfallback: {fallback_error:#}"
-            ),
+            Err(fallback_error) => {
+                bail!("task discovery failed.\ndump: {dump_error:#}\nfallback: {fallback_error:#}")
+            }
         },
     }
 }
@@ -233,7 +237,11 @@ mod tests {
             root: dir.path().to_path_buf(),
             entry: EntryPoint::OnPath(dir.path().join("gradle")),
         };
-        let command = build_dump_command(&project, Path::new("/tmp/init.gradle"), Path::new("/tmp/out.json"));
+        let command = build_dump_command(
+            &project,
+            Path::new("/tmp/init.gradle"),
+            Path::new("/tmp/out.json"),
+        );
         assert_eq!(command.get_current_dir(), Some(dir.path()));
     }
 
@@ -259,7 +267,10 @@ cat > "$out" <<'EOF'
  {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"Builds","internal":false}]}
 EOF"#,
         );
-        let project = Project { root: dir.path().to_path_buf(), entry };
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry,
+        };
         let list = run_dump(&project).unwrap();
         assert_eq!(list.tasks.len(), 1);
         assert_eq!(list.tasks[0].name, "assemble");
@@ -270,7 +281,10 @@ EOF"#,
     fn run_dump_fails_when_json_is_missing() {
         let dir = TempDir::new().unwrap();
         let entry = shim(&dir, "exit 0");
-        let project = Project { root: dir.path().to_path_buf(), entry };
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry,
+        };
         assert!(run_dump(&project).is_err());
     }
 
@@ -285,7 +299,11 @@ EOF"#,
         let mut list = parse_tasks_text(text);
         list.sorted();
         assert_eq!(list.tasks.len(), 3);
-        let apk = list.tasks.iter().find(|t| t.name == "assembleDebug").unwrap();
+        let apk = list
+            .tasks
+            .iter()
+            .find(|t| t.name == "assembleDebug")
+            .unwrap();
         assert_eq!(apk.path, ":app:assembleDebug");
         assert_eq!(apk.group.as_deref(), Some("app"));
         assert_eq!(apk.description.as_deref(), Some("Assembles the debug APK."));
@@ -306,7 +324,11 @@ EOF"#,
     fn undescribed_task_is_internal() {
         let text = include_str!("../../tests/fixtures/tasks-gradle9.txt");
         let list = parse_tasks_text(text);
-        let thing = list.tasks.iter().find(|t| t.name == "internalThing").unwrap();
+        let thing = list
+            .tasks
+            .iter()
+            .find(|t| t.name == "internalThing")
+            .unwrap();
         assert!(thing.internal);
     }
 
