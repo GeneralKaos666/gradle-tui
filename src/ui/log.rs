@@ -2,12 +2,13 @@ use std::collections::VecDeque;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::app::App;
 use crate::ui::ansi;
+use crate::ui::theme;
 
 pub struct LogBuffer {
     lines: VecDeque<Vec<u8>>,
@@ -140,13 +141,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     if app.log.is_empty() {
-        let dim = Style::default().fg(Color::DarkGray);
+        let dim = theme::muted();
         let preview = app.command.clone().or_else(|| app.preview_command());
         let lines = match preview {
             Some(command) => vec![
                 Line::from(Span::styled(
                     format!("$ {command}"),
-                    Style::default().fg(Color::Green),
+                    Style::default().fg(theme::SUCCESS),
                 )),
                 Line::from(Span::styled("press enter to run this task", dim)),
             ],

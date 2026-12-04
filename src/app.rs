@@ -87,6 +87,10 @@ impl App {
         }
     }
 
+    pub fn on_resize(&mut self) {
+        self.clamp_selection();
+    }
+
     pub fn preview_command(&self) -> Option<String> {
         let project = self.project.as_ref()?;
         let tasks = self.filtered();
@@ -330,13 +334,19 @@ impl App {
     pub fn handle_discovery(&mut self, result: anyhow::Result<DiscoveryOutput>) {
         match result {
             Ok(output) => {
+                let previous = self
+                    .filtered()
+                    .get(self.selected)
+                    .map(|task| task.path.clone());
                 self.tasks = output.list;
                 self.tasks.sorted();
                 if !self.is_running() {
                     self.state = State::Browsing;
                 }
                 self.failure = None;
-                self.selected = 0;
+                self.selected = previous
+                    .and_then(|path| self.filtered().iter().position(|task| task.path == path))
+                    .unwrap_or(0);
                 self.notice = output.warning;
             }
             Err(error) => {
@@ -563,6 +573,27 @@ mod tests {
             warning: None,
         }));
         assert!(matches!(app.state, State::Running));
+    }
+
+    #[test]
+    fn refresh_preserves_the_selected_task() {
+        let mut app = app();
+        app.selected = 1;
+        let selected_path = app.filtered()[1].path.clone();
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(TASKS.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        let selected = &app.filtered()[app.selected];
+        assert_eq!(selected.path, selected_path);
+    }
+
+    #[test]
+    fn resize_clamps_the_selection() {
+        let mut app = app();
+        app.selected = 99;
+        app.on_resize();
+        assert_eq!(app.selected, 1);
     }
 
     #[test]

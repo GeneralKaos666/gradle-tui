@@ -3,7 +3,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use nix::unistd::Pid;
 use crate::model::{ExitInfo, LogLine, LogStream};
 
 pub const MAX_LINE_BYTES: usize = 32 * 1024;
+pub const RUNNER_CHANNEL_CAPACITY: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CancelPolicy {
@@ -156,7 +157,7 @@ fn signal_group(pid: i32, signal: Signal) {
     }
 }
 
-pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &Sender<RunnerMsg>) {
+pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &SyncSender<RunnerMsg>) {
     let mut chunk = [0u8; 8192];
     let mut pending: Vec<u8> = Vec::new();
     let mut truncated = false;
@@ -207,7 +208,7 @@ fn emit(
     truncated: bool,
     replace: bool,
     stream: LogStream,
-    tx: &Sender<RunnerMsg>,
+    tx: &SyncSender<RunnerMsg>,
 ) -> bool {
     if pending.is_empty() && !truncated {
         return true;
@@ -261,7 +262,7 @@ impl Runner {
         spec: &RunSpec,
         policy: CancelPolicy,
     ) -> anyhow::Result<(Runner, Receiver<RunnerMsg>)> {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(RUNNER_CHANNEL_CAPACITY);
         let mut command = build_command(project, spec);
         command
             .stdin(Stdio::null())

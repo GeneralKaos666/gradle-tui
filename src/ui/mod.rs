@@ -3,6 +3,7 @@ pub mod help;
 pub mod log;
 pub mod status;
 pub mod tasks;
+pub mod theme;
 
 #[cfg(test)]
 pub mod test_util;
@@ -22,16 +23,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let lines = vec![
             ratatui::text::Line::from(ratatui::text::Span::styled(
                 failure.title.clone(),
-                ratatui::style::Style::default()
-                    .fg(ratatui::style::Color::Red)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
+                theme::header().fg(theme::ERROR),
             )),
             ratatui::text::Line::from(""),
             ratatui::text::Line::from(failure.body.clone()),
             ratatui::text::Line::from(""),
             ratatui::text::Line::from(ratatui::text::Span::styled(
                 failure.hint.clone(),
-                ratatui::style::Style::default().fg(ratatui::style::Color::Yellow),
+                ratatui::style::Style::default().fg(theme::WARNING),
             )),
         ];
         let paragraph = ratatui::widgets::Paragraph::new(lines)
@@ -66,6 +65,42 @@ mod tests {
     use crate::ui::test_util::buffer_text;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn stable_browsing_frame() {
+        let mut app = App::new();
+        app.state = crate::app::State::Browsing;
+        app.command = Some("./gradlew assemble".to_string());
+        app.tasks = crate::model::TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"Builds","internal":false},
+              {"projectPath":":app","name":"test","path":":app:test","group":"verification","description":"Tests","internal":false}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let actual = buffer_text(terminal.backend().buffer())
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected = "┌ Tasks ───────────────────────────────────────────────────┐
+│build                                                     │
+│> assemble                       Builds                   │
+│verification                                              │
+│2 of 2 tasks                                              │
+└──────────────────────────────────────────────────────────┘
+┌ Output — follow on ──────────────────────────────────────┐
+│$ ./gradlew assemble                                      │
+│press enter to run this task                              │
+│                                                          │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+$ ./gradlew assemble  / search  enter run  a args  c cancel";
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn help_overlay_lists_keybinds() {

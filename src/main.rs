@@ -127,13 +127,39 @@ fn shutdown_runner(runner: &Runner, rx: &Receiver<RunnerMsg>, grace: Duration) -
     }
 }
 
-fn spawn_input_thread(tx: Sender<KeyEvent>) {
+enum AppEvent {
+    Key(KeyEvent),
+    Resize,
+}
+
+struct TerminalGuard {
+    restore: fn(),
+}
+
+impl TerminalGuard {
+    fn new(restore: fn()) -> TerminalGuard {
+        TerminalGuard { restore }
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        (self.restore)();
+    }
+}
+
+fn spawn_input_thread(tx: Sender<AppEvent>) {
     thread::spawn(move || {
         loop {
             match event::poll(Duration::from_millis(100)) {
                 Ok(true) => match event::read() {
                     Ok(Event::Key(key)) => {
-                        if tx.send(key).is_err() {
+                        if tx.send(AppEvent::Key(key)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Event::Resize(_, _)) => {
+                        if tx.send(AppEvent::Resize).is_err() {
                             break;
                         }
                     }
@@ -199,6 +225,7 @@ fn run_tui(start: PathBuf) -> Result<()> {
     let signal_set = block_termination_signals().context("blocking termination signals")?;
     install_panic_hook();
     let mut terminal = setup_terminal()?;
+    let _guard = TerminalGuard::new(restore_terminal);
     spawn_signal_thread(signal_set);
 
     let (input_tx, input_rx) = channel();
@@ -290,7 +317,8 @@ fn run_tui(start: PathBuf) -> Result<()> {
             terminal.draw(|frame| ui::draw(frame, &app))?;
 
             match input_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(key) => {
+                Ok(AppEvent::Resize) => app.on_resize(),
+                Ok(AppEvent::Key(key)) => {
                     let mode = app.mode();
                     if let Some(action) = map_key(key, mode)
                         && matches!(app.apply(action), Control::Quit)
@@ -312,13 +340,28 @@ fn run_tui(start: PathBuf) -> Result<()> {
         Ok(())
     })();
 
-    restore_terminal();
     outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RESTORES: AtomicUsize = AtomicUsize::new(0);
+
+    fn marker() {
+        RESTORES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn terminal_guard_restores_on_drop() {
+        RESTORES.store(0, Ordering::SeqCst);
+        {
+            let _guard = TerminalGuard::new(marker);
+        }
+        assert_eq!(RESTORES.load(Ordering::SeqCst), 1);
+    }
     use crate::gradle::project::EntryPoint;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

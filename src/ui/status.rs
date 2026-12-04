@@ -1,28 +1,29 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::{App, Focus, State};
+use crate::ui::theme;
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
     if let Some(input) = &app.args_input {
         spans.push(Span::styled(
             format!("args> {input}▏"),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(theme::ACCENT),
         ));
     } else if app.filter_active {
         spans.push(Span::styled(
             format!("/{}▏", app.filter),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(theme::ACCENT),
         ));
     } else {
         match &app.command {
             Some(command) => spans.push(Span::raw(format!("$ {command}"))),
             None => spans.push(Span::styled(
                 "no command yet",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::MUTED),
             )),
         }
     }
@@ -51,9 +52,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 "  cancelled"
             };
-            spans.push(Span::styled(label, Style::default().fg(Color::Yellow)));
+            spans.push(Span::styled(label, Style::default().fg(theme::WARNING)));
         } else if let Some(code) = exit.code {
-            let color = if code == 0 { Color::Green } else { Color::Red };
+            let color = if code == 0 {
+                theme::SUCCESS
+            } else {
+                theme::ERROR
+            };
             spans.push(Span::styled(
                 format!("  exit {code}"),
                 Style::default().fg(color),
@@ -61,7 +66,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         } else if let Some(signal) = exit.signal {
             spans.push(Span::styled(
                 format!("  killed by signal {signal}"),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::ERROR),
             ));
         }
     }
@@ -69,19 +74,19 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if matches!(app.focus, Focus::Log) {
         spans.push(Span::styled(
             "  focus: log",
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(theme::ACCENT),
         ));
     }
 
     if let Some(notice) = &app.notice {
         spans.push(Span::styled(
             format!("  {notice}"),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::WARNING),
         ));
     }
     spans.push(Span::styled(
         "  / search  enter run  a args  c cancel  r rerun  t toggle  ? help",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::MUTED),
     ));
     frame.render_widget(Line::from(spans), area);
 }

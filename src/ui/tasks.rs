@@ -1,15 +1,79 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::app::App;
 use crate::model::Task;
+use crate::ui::theme;
 
 pub fn visible_tasks(app: &App) -> Vec<&Task> {
     app.filtered()
+}
+
+pub struct TaskRow<'a> {
+    pub label: Option<String>,
+    pub task: Option<&'a Task>,
+    pub selected: bool,
+}
+
+pub fn visible_rows<'a>(
+    tasks: &[&'a Task],
+    selected: usize,
+    height: usize,
+) -> (Vec<TaskRow<'a>>, usize) {
+    let mut total = 0usize;
+    let mut selected_row = 0usize;
+    let mut last: Option<String> = None;
+    for (index, task) in tasks.iter().enumerate() {
+        let label = task.group_label();
+        if last.as_deref() != Some(label.as_str()) {
+            total += 1;
+            last = Some(label);
+        }
+        if index == selected {
+            selected_row = total;
+        }
+        total += 1;
+    }
+    if height == 0 {
+        return (Vec::new(), total);
+    }
+    let start = selected_row
+        .saturating_sub(height / 2)
+        .min(total.saturating_sub(height));
+
+    let mut rows = Vec::new();
+    let mut row = 0usize;
+    last = None;
+    for (index, task) in tasks.iter().enumerate() {
+        let label = task.group_label();
+        if last.as_deref() != Some(label.as_str()) {
+            if row >= start && rows.len() < height {
+                rows.push(TaskRow {
+                    label: Some(label.clone()),
+                    task: None,
+                    selected: false,
+                });
+            }
+            row += 1;
+            last = Some(label);
+        }
+        if row >= start && rows.len() < height {
+            rows.push(TaskRow {
+                label: None,
+                task: Some(task),
+                selected: index == selected,
+            });
+        }
+        row += 1;
+        if row >= start + height {
+            break;
+        }
+    }
+    (rows, total)
 }
 
 #[cfg(test)]
@@ -53,29 +117,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let name_width = (inner_width / 2).clamp(4, 40);
     let desc_width = inner_width.saturating_sub(name_width + 4);
 
+    let (visible_rows, _total) = visible_rows(&tasks, app.selected, content_height);
     let mut rows: Vec<Line> = Vec::new();
-    let mut selected_row = 0;
-    let mut current_group: Option<String> = None;
-    for (index, task) in tasks.iter().enumerate() {
-        let label = task.group_label();
-        if current_group.as_deref() != Some(label.as_str()) {
-            rows.push(Line::from(Span::styled(
-                label.clone(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            current_group = Some(label);
+    for row in visible_rows {
+        if let Some(label) = row.label {
+            rows.push(Line::from(Span::styled(label, theme::header())));
+            continue;
         }
-        if index == app.selected {
-            selected_row = rows.len();
-        }
-        let marker = if index == app.selected { "> " } else { "  " };
+        let Some(task) = row.task else { continue };
+        let marker = if row.selected { "> " } else { "  " };
         let mut spans = vec![
             Span::raw(marker),
             Span::styled(
                 truncate(&task.display_name(), name_width),
-                Style::default().add_modifier(if index == app.selected {
+                Style::default().add_modifier(if row.selected {
                     Modifier::BOLD
                 } else {
                     Modifier::empty()
@@ -90,11 +145,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::raw(" ".repeat(pad)));
             spans.push(Span::styled(
                 truncate(description, desc_width),
-                Style::default().fg(Color::DarkGray),
+                theme::muted(),
             ));
         }
-        if index == app.selected {
-            rows.push(Line::from(spans).style(Style::default().bg(Color::DarkGray)));
+        if row.selected {
+            rows.push(Line::from(spans).style(theme::selected()));
         } else {
             rows.push(Line::from(spans));
         }
@@ -110,24 +165,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 "no matching tasks"
             },
-            Style::default().fg(Color::DarkGray),
+            theme::muted(),
         )));
     }
 
-    let start = if rows.len() > content_height && content_height > 0 {
-        selected_row
-            .saturating_sub(content_height / 2)
-            .min(rows.len().saturating_sub(content_height))
-    } else {
-        0
-    };
-    let visible: Vec<Line> = rows.into_iter().skip(start).take(content_height).collect();
-    frame.render_widget(Paragraph::new(visible), inner);
+    frame.render_widget(Paragraph::new(rows), inner);
 
     if inner.height > 1 {
         let count = Line::from(Span::styled(
             format!("{} of {} tasks", tasks.len(), app.tasks.tasks.len()),
-            Style::default().fg(Color::DarkGray),
+            theme::muted(),
         ));
         let y = inner.y + inner.height - 1;
         frame.render_widget(
@@ -169,6 +216,28 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| super::draw(f, f.area(), app)).unwrap();
         buffer_text(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn visible_rows_are_bounded_and_keep_the_selection() {
+        let tasks: Vec<Task> = (0..10_000)
+            .map(|index| Task {
+                project_path: ":".to_string(),
+                name: format!("task{index}"),
+                path: format!(":task{index}"),
+                group: Some("build".to_string()),
+                description: Some("x".repeat(50)),
+                internal: false,
+            })
+            .collect();
+        let refs: Vec<&Task> = tasks.iter().collect();
+        let (rows, total) = visible_rows(&refs, 9_999, 8);
+        assert_eq!(total, 10_001);
+        assert!(rows.len() <= 8, "built {} rows", rows.len());
+        assert!(
+            rows.iter()
+                .any(|row| row.task.is_some_and(|t| t.name == "task9999"))
+        );
     }
 
     #[test]
