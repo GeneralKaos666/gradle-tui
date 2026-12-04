@@ -1,0 +1,19 @@
+> Task :tasks
+
+------------------------------------------------------------
+Tasks runnable from root project 'demo'
+------------------------------------------------------------
+
+Build tasks
+-----------
+assemble - Assembles the outputs of this project.
+
+----- Project :app -----
+
+app tasks
+---------
+:app:assembleDebug - Assembles the debug APK.
+
+Other tasks
+-----------
+:app:internalThing

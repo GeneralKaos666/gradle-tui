@@ -6,7 +6,7 @@ use std::process::Command;
 use anyhow::{bail, Context};
 
 use crate::gradle::project::Project;
-use crate::model::TaskList;
+use crate::model::{Task, TaskList};
 
 pub const INIT_SCRIPT: &str = include_str!("init.gradle");
 
@@ -78,16 +78,119 @@ pub fn run_dump(project: &Project) -> anyhow::Result<TaskList> {
     parse_dump_json(&bytes)
 }
 
-pub fn parse_tasks_text(_text: &str) -> TaskList {
-    todo!()
+fn last_segment(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
-pub fn run_fallback(_project: &Project) -> anyhow::Result<TaskList> {
-    todo!()
+pub fn parse_tasks_text(text: &str) -> TaskList {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let mut tasks = Vec::new();
+    let mut group: Option<String> = None;
+
+    for (index, line) in lines.iter().enumerate() {
+        if line.is_empty() || line.starts_with('>') || line.starts_with("-----") {
+            continue;
+        }
+        let next_is_underline = lines
+            .get(index + 1)
+            .map(|next| {
+                !next.is_empty()
+                    && next.chars().all(|c| c == '-')
+                    && !line.contains(" - ")
+            })
+            .unwrap_or(false);
+        if next_is_underline {
+            let header = line.trim();
+            group = Some(header.strip_suffix(" tasks").unwrap_or(header).to_string());
+            continue;
+        }
+
+        let Some((name, description)) = line.split_once(" - ") else {
+            if !line.contains(char::is_whitespace) {
+                let path = if line.starts_with(':') {
+                    line.to_string()
+                } else {
+                    format!(":{line}")
+                };
+                tasks.push(Task {
+                    project_path: project_path_of(&path),
+                    name: last_segment(line).to_string(),
+                    path,
+                    group: group.clone(),
+                    description: None,
+                    internal: true,
+                });
+            }
+            continue;
+        };
+
+        if name.contains(char::is_whitespace) {
+            continue;
+        }
+        let path = if name.starts_with(':') {
+            name.to_string()
+        } else {
+            format!(":{name}")
+        };
+        tasks.push(Task {
+            project_path: project_path_of(&path),
+            name: last_segment(name).to_string(),
+            path,
+            group: group.clone(),
+            description: Some(description.trim().to_string()),
+            internal: description.trim().is_empty(),
+        });
+    }
+
+    TaskList {
+        schema: 1,
+        root: String::new(),
+        gradle_version: None,
+        tasks,
+    }
 }
 
-pub fn discover(_project: &Project) -> anyhow::Result<DiscoveryOutput> {
-    todo!()
+fn project_path_of(path: &str) -> String {
+    match path.rsplit_once(':') {
+        Some(("", _)) | None => ":".to_string(),
+        Some((prefix, _)) => prefix.to_string(),
+    }
+}
+
+pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
+    let (program, prefix) = project.entry.program();
+    let output = Command::new(program)
+        .args(prefix)
+        .args(["tasks", "--all", "--console=plain"])
+        .output()
+        .context("failed to start gradle tasks")?;
+    if !output.status.success() {
+        bail!(
+            "gradle tasks failed with {}\n{}",
+            output.status,
+            output_tail(&output.stdout, &output.stderr)
+        );
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok(parse_tasks_text(&text))
+}
+
+pub fn discover(project: &Project) -> anyhow::Result<DiscoveryOutput> {
+    match run_dump(project) {
+        Ok(list) => Ok(DiscoveryOutput { list, warning: None }),
+        Err(dump_error) => match run_fallback(project) {
+            Ok(list) => Ok(DiscoveryOutput {
+                list,
+                warning: Some(format!(
+                    "task dump failed ({dump_error:#}); fell back to tasks --all"
+                )),
+            }),
+            Err(fallback_error) => bail!(
+                "task discovery failed.\ndump: {dump_error:#}\nfallback: {fallback_error:#}"
+            ),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -157,5 +260,42 @@ EOF"#,
     #[test]
     fn parse_dump_rejects_garbage() {
         assert!(parse_dump_json(b"not json").is_err());
+    }
+
+    #[test]
+    fn parses_groups_descriptions_and_subprojects() {
+        let text = include_str!("../../tests/fixtures/tasks-gradle9.txt");
+        let mut list = parse_tasks_text(text);
+        list.sorted();
+        assert_eq!(list.tasks.len(), 3);
+        let apk = list.tasks.iter().find(|t| t.name == "assembleDebug").unwrap();
+        assert_eq!(apk.path, ":app:assembleDebug");
+        assert_eq!(apk.group.as_deref(), Some("app"));
+        assert_eq!(apk.description.as_deref(), Some("Assembles the debug APK."));
+        assert!(!apk.internal);
+    }
+
+    #[test]
+    fn gradle8_output_parses() {
+        let text = include_str!("../../tests/fixtures/tasks-gradle8.txt");
+        let list = parse_tasks_text(text);
+        let names: Vec<&str> = list.tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["assemble", "build", "clean", "lint"]);
+        let clean = list.tasks.iter().find(|t| t.name == "clean").unwrap();
+        assert_eq!(clean.group.as_deref(), Some("Other"));
+    }
+
+    #[test]
+    fn undescribed_task_is_internal() {
+        let text = include_str!("../../tests/fixtures/tasks-gradle9.txt");
+        let list = parse_tasks_text(text);
+        let thing = list.tasks.iter().find(|t| t.name == "internalThing").unwrap();
+        assert!(thing.internal);
+    }
+
+    #[test]
+    fn noise_lines_are_ignored() {
+        let text = "> Task :tasks\n\nSome welcome banner\n";
+        assert!(parse_tasks_text(text).tasks.is_empty());
     }
 }
