@@ -1,6 +1,57 @@
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crate::gradle::project::{EntryPoint, Project};
+use crate::model::{ExitInfo, LogLine, LogStream};
+
+pub const MAX_LINE_BYTES: usize = 32 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelPolicy {
+    pub int_grace: Duration,
+    pub term_grace: Duration,
+}
+
+impl Default for CancelPolicy {
+    fn default() -> Self {
+        CancelPolicy {
+            int_grace: Duration::from_secs(3),
+            term_grace: Duration::from_secs(3),
+        }
+    }
+}
+
+impl CancelPolicy {
+    pub fn fast() -> Self {
+        CancelPolicy {
+            int_grace: Duration::from_millis(100),
+            term_grace: Duration::from_millis(100),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum RunnerMsg {
+    Spawned { command: String },
+    Log(LogLine),
+    Finished(ExitInfo),
+    FailedToStart(String),
+}
+
+pub struct Runner {
+    pid: i32,
+    finished: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    killed: Arc<AtomicBool>,
+    #[allow(dead_code)]
+    policy: CancelPolicy,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
@@ -77,6 +128,138 @@ pub fn build_command(project: &Project, spec: &RunSpec) -> Command {
     command
 }
 
+pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &Sender<RunnerMsg>) {
+    let mut reader = BufReader::new(&mut reader);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        while buffer.last() == Some(&b'\n') || buffer.last() == Some(&b'\r') {
+            buffer.pop();
+        }
+        if buffer.is_empty() {
+            continue;
+        }
+        if buffer.len() > MAX_LINE_BYTES {
+            buffer.truncate(MAX_LINE_BYTES);
+            buffer.extend_from_slice("… [truncated]".as_bytes());
+        }
+        if tx
+            .send(RunnerMsg::Log(LogLine {
+                stream,
+                bytes: buffer.clone(),
+            }))
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+impl Runner {
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    pub fn spawn(
+        project: &Project,
+        spec: &RunSpec,
+        policy: CancelPolicy,
+    ) -> anyhow::Result<(Runner, Receiver<RunnerMsg>)> {
+        let (tx, rx) = channel();
+        let mut command = build_command(project, spec);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = tx.send(RunnerMsg::FailedToStart(format!(
+                    "failed to start {}: {error}",
+                    render_command(&project.entry, spec)
+                )));
+                return Ok((
+                    Runner {
+                        pid: 0,
+                        finished: Arc::new(AtomicBool::new(true)),
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                        killed: Arc::new(AtomicBool::new(false)),
+                        policy,
+                    },
+                    rx,
+                ));
+            }
+        };
+
+        let pid = child.id() as i32;
+        let _ = tx.send(RunnerMsg::Spawned {
+            command: render_command(&project.entry, spec),
+        });
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let killed = Arc::new(AtomicBool::new(false));
+
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let tx = tx.clone();
+            readers.push(thread::spawn(move || {
+                read_lines(stdout, LogStream::Stdout, &tx)
+            }));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let tx = tx.clone();
+            readers.push(thread::spawn(move || {
+                read_lines(stderr, LogStream::Stderr, &tx)
+            }));
+        }
+
+        let wait_tx = tx.clone();
+        let wait_finished = Arc::clone(&finished);
+        let wait_cancelled = Arc::clone(&cancelled);
+        let wait_killed = Arc::clone(&killed);
+        thread::spawn(move || {
+            let status = child.wait();
+            wait_finished.store(true, Ordering::SeqCst);
+            for reader in readers {
+                let _ = reader.join();
+            }
+            let exit = match status {
+                Ok(status) => ExitInfo {
+                    code: status.code(),
+                    signal: status.signal(),
+                    cancelled: wait_cancelled.load(Ordering::SeqCst),
+                    killed: wait_killed.load(Ordering::SeqCst),
+                },
+                Err(_) => ExitInfo {
+                    code: None,
+                    signal: None,
+                    cancelled: wait_cancelled.load(Ordering::SeqCst),
+                    killed: wait_killed.load(Ordering::SeqCst),
+                },
+            };
+            let _ = wait_tx.send(RunnerMsg::Finished(exit));
+        });
+
+        Ok((
+            Runner {
+                pid,
+                finished,
+                cancelled,
+                killed,
+                policy,
+            },
+            rx,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +316,100 @@ mod tests {
             render_command(&entry, &spec),
             "sh ./gradlew run '-Pmsg=two words'"
         );
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    fn shim(dir: &TempDir, body: &str) -> Project {
+        let path = dir.path().join("gradle");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath(path) }
+    }
+
+    fn run(project: &Project) -> Vec<RunnerMsg> {
+        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        let (runner, rx) = Runner::spawn(project, &spec, CancelPolicy::fast()).unwrap();
+        let mut msgs = Vec::new();
+        for msg in rx {
+            msgs.push(msg);
+        }
+        drop(runner);
+        msgs
+    }
+
+    fn text(msgs: &[RunnerMsg], stream: LogStream) -> Vec<String> {
+        msgs.iter().filter_map(|m| match m {
+            RunnerMsg::Log(l) if l.stream == stream => Some(String::from_utf8_lossy(&l.bytes).to_string()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn streams_stdout_and_stderr_then_finishes() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "echo hello\necho oops >&2\necho bye\nexit 7");
+        let msgs = run(&project);
+        assert_eq!(text(&msgs, LogStream::Stdout), vec!["hello", "bye"]);
+        assert_eq!(text(&msgs, LogStream::Stderr), vec!["oops"]);
+        let finished = msgs.iter().find_map(|m| match m { RunnerMsg::Finished(e) => Some(*e), _ => None }).unwrap();
+        assert_eq!(finished, ExitInfo { code: Some(7), signal: None, cancelled: false, killed: false });
+    }
+
+    #[test]
+    fn emits_the_exact_command_before_output() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "echo hi");
+        let msgs = run(&project);
+        match &msgs[0] {
+            RunnerMsg::Spawned { command } => {
+                assert!(command.starts_with(&project.entry.label()), "got: {command}");
+                assert!(command.ends_with(" build"), "got: {command}");
+            }
+            other => panic!("first message was {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preserves_ansi_bytes() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, r"printf '\033[31mred\033[0m\n'");
+        let msgs = run(&project);
+        let lines = text(&msgs, LogStream::Stdout);
+        assert!(lines[0].contains("\u{1b}[31mred\u{1b}[0m"), "got: {lines:?}");
+    }
+
+    #[test]
+    fn truncates_oversized_lines() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "head -c 40000 /dev/zero | tr '\\0' x; echo");
+        let msgs = run(&project);
+        let line = &text(&msgs, LogStream::Stdout)[0];
+        assert!(line.len() <= MAX_LINE_BYTES + 32, "len {}", line.len());
+        assert!(line.ends_with("[truncated]"), "got tail {:?}", &line[line.len()-20..]);
+    }
+
+    #[test]
+    fn split_utf8_across_writes_is_intact() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, r"printf 'caf\303'; sleep 0.02; printf '\251\n'");
+        let msgs = run(&project);
+        assert_eq!(text(&msgs, LogStream::Stdout), vec!["café"]);
+    }
+
+    #[test]
+    fn reports_spawn_failure() {
+        let dir = TempDir::new().unwrap();
+        let project = Project { root: dir.path().to_path_buf(), entry: EntryPoint::OnPath("/nonexistent/gradle".into()) };
+        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        let msgs: Vec<_> = rx.iter().collect();
+        assert!(matches!(&msgs[0], RunnerMsg::FailedToStart(_)));
     }
 }
