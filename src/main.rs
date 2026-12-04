@@ -1,3 +1,4 @@
+mod app;
 mod cache;
 mod gradle;
 mod input;
