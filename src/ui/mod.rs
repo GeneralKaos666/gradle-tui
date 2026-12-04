@@ -1,3 +1,4 @@
+pub mod ansi;
 pub mod log;
 pub mod status;
 pub mod tasks;
@@ -6,7 +7,6 @@ pub mod tasks;
 pub mod test_util;
 
 use ratatui::layout::{Constraint, Layout};
-use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::app::App;
@@ -26,8 +26,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     };
 
     tasks::draw(frame, chunks[0], app);
-    let output = Paragraph::new("no output yet").block(Block::bordered().title(" Output "));
-    frame.render_widget(output, chunks[1]);
+    log::draw(frame, chunks[1], app);
     if !compact {
         status::draw(frame, chunks[2], app);
     }

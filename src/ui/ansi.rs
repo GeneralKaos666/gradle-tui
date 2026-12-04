@@ -1,0 +1,169 @@
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Span;
+
+const COLORS: [Color; 8] = [
+    Color::Black,
+    Color::Red,
+    Color::Green,
+    Color::Yellow,
+    Color::Blue,
+    Color::Magenta,
+    Color::Cyan,
+    Color::Gray,
+];
+
+fn flush(spans: &mut Vec<Span<'static>>, current: &mut String, style: Style) {
+    if !current.is_empty() {
+        spans.push(Span::styled(std::mem::take(current), style));
+    }
+}
+
+fn color_256(index: u8) -> Color {
+    match index {
+        0..=7 => COLORS[index as usize],
+        8..=15 => COLORS[(index - 8) as usize],
+        16..=231 => {
+            let value = index - 16;
+            let r = value / 36;
+            let g = (value % 36) / 6;
+            let b = value % 6;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            Color::Rgb(level(r), level(g), level(b))
+        }
+        _ => Color::Rgb(index.saturating_sub(232) * 10, index.saturating_sub(232) * 10, index.saturating_sub(232) * 10),
+    }
+}
+
+fn apply_sgr(style: &mut Style, params: &str) {
+    let numbers: Vec<u16> = params
+        .split(';')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    let mut index = 0;
+    while index < numbers.len() {
+        let number = numbers[index];
+        match number {
+            0 => *style = Style::default(),
+            1 => *style = style.add_modifier(Modifier::BOLD),
+            2 => *style = style.add_modifier(Modifier::DIM),
+            3 => *style = style.add_modifier(Modifier::ITALIC),
+            4 => *style = style.add_modifier(Modifier::UNDERLINED),
+            22 => *style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+            23 => *style = style.remove_modifier(Modifier::ITALIC),
+            24 => *style = style.remove_modifier(Modifier::UNDERLINED),
+            30..=37 => style.fg = Some(COLORS[(number - 30) as usize]),
+            39 => style.fg = None,
+            40..=47 => style.bg = Some(COLORS[(number - 40) as usize]),
+            49 => style.bg = None,
+            90..=97 => style.fg = Some(COLORS[(number - 90) as usize]),
+            100..=107 => style.bg = Some(COLORS[(number - 100) as usize]),
+            38 | 48 => {
+                let is_fg = number == 38;
+                let mut consumed = 1;
+                if let Some(kind) = numbers.get(index + 1) {
+                    match kind {
+                        5 => {
+                            if let Some(value) = numbers.get(index + 2) {
+                                let color = color_256(*value as u8);
+                                if is_fg { style.fg = Some(color) } else { style.bg = Some(color) }
+                            }
+                            consumed = 3;
+                        }
+                        2 => {
+                            if numbers.len() >= index + 5 {
+                                let color = Color::Rgb(
+                                    numbers[index + 2] as u8,
+                                    numbers[index + 3] as u8,
+                                    numbers[index + 4] as u8,
+                                );
+                                if is_fg { style.fg = Some(color) } else { style.bg = Some(color) }
+                            }
+                            consumed = 5;
+                        }
+                        _ => {}
+                    }
+                }
+                index += consumed;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Vec<Span<'static>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut spans = Vec::new();
+    let mut current = String::new();
+    let mut style = Style::default();
+    let mut chars = text.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            current.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                let mut params = String::new();
+                let mut final_byte = None;
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        final_byte = Some(next);
+                        break;
+                    }
+                    params.push(next);
+                }
+                if final_byte == Some('m') {
+                    flush(&mut spans, &mut current, style);
+                    apply_sgr(&mut style, &params);
+                }
+            }
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) | None => {}
+        }
+    }
+    flush(&mut spans, &mut current, style);
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn strips_ansi_and_keeps_text() {
+        let spans = parse(b"\x1b[31mred\x1b[0m plain");
+        assert_eq!(text(&spans), "red plain");
+        assert_eq!(spans[0].style.fg, Some(ratatui::style::Color::Red));
+    }
+
+    #[test]
+    fn unknown_sequences_are_dropped() {
+        let spans = parse(b"\x1b]0;title\x07hi");
+        assert_eq!(text(&spans), "hi");
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced_not_dropped() {
+        let spans = parse(b"a\xffb");
+        let text = text(&spans);
+        assert!(text.contains('a') && text.contains('b'), "got {text:?}");
+    }
+}

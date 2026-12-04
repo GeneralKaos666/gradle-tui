@@ -1,5 +1,14 @@
 use std::collections::VecDeque;
 
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::Frame;
+
+use crate::app::App;
+use crate::ui::ansi;
+
 pub struct LogBuffer {
     lines: VecDeque<Vec<u8>>,
     capacity: usize,
@@ -93,9 +102,56 @@ impl LogBuffer {
     }
 }
 
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+    let indicator = if app.log.follow() {
+        "follow on".to_string()
+    } else {
+        format!("{} lines back", app.log.scroll_offset())
+    };
+    let block = Block::bordered().title(format!(" Output — {indicator} "));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    if app.log.is_empty() {
+        let dim = Style::default().fg(Color::DarkGray);
+        let lines = match &app.command {
+            Some(command) => vec![
+                Line::from(Span::styled(
+                    format!("$ {command}"),
+                    Style::default().fg(Color::Green),
+                )),
+                Line::from(Span::styled("press enter to run this task", dim)),
+            ],
+            None => vec![Line::from(Span::styled("no output yet", dim))],
+        };
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+
+    let lines: Vec<Line> = app
+        .log
+        .visible(inner.height as usize)
+        .into_iter()
+        .map(|bytes| Line::from(ansi::parse(bytes)))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_util::buffer_text;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn render(app: &App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| super::draw(f, f.area(), app)).unwrap();
+        buffer_text(terminal.backend().buffer())
+    }
 
     #[test]
     fn evicts_oldest_at_capacity() {
@@ -143,5 +199,25 @@ mod tests {
         let mut log = LogBuffer::new(10);
         log.push(b"\n".to_vec());
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn renders_tail_and_follow_indicator() {
+        let mut app = App::new();
+        app.log.push(b"one".to_vec());
+        app.log.push(b"two".to_vec());
+        let text = render(&app, 40, 6);
+        assert!(text.contains("one") && text.contains("two"), "got:\n{text}");
+        assert!(text.contains("follow"), "got:\n{text}");
+    }
+
+    #[test]
+    fn scrolled_log_shows_offset_hint() {
+        let mut app = App::new();
+        for i in 0..50 { app.log.push(format!("line{i}").into_bytes()); }
+        app.log.scroll_up(3);
+        let text = render(&app, 60, 12);
+        assert!(text.contains("line46"), "got:\n{text}");
+        assert!(!text.contains("follow on"), "got:\n{text}");
     }
 }
