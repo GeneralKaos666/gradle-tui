@@ -1,5 +1,6 @@
 pub mod log;
 pub mod status;
+pub mod tasks;
 
 #[cfg(test)]
 pub mod test_util;
@@ -24,8 +25,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .split(area)
     };
 
-    let tasks = Paragraph::new("loading tasks…").block(Block::bordered().title(" Tasks "));
-    frame.render_widget(tasks, chunks[0]);
+    tasks::draw(frame, chunks[0], app);
     let output = Paragraph::new("no output yet").block(Block::bordered().title(" Output "));
     frame.render_widget(output, chunks[1]);
     if !compact {

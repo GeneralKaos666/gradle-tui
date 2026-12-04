@@ -1,0 +1,217 @@
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::Frame;
+use unicode_width::UnicodeWidthChar;
+
+use crate::app::App;
+use crate::model::Task;
+
+pub fn visible_tasks(app: &App) -> Vec<&Task> {
+    app.tasks
+        .filter(&app.filter)
+        .into_iter()
+        .filter(|task| app.show_internal || !task.internal)
+        .collect()
+}
+
+pub fn selected_task(app: &App) -> Option<&Task> {
+    visible_tasks(app).get(app.selected).copied()
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > width.saturating_sub(1) {
+            out.push('…');
+            return out;
+        }
+        out.push(c);
+        used += w;
+    }
+    out
+}
+
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+    let title = match &app.project {
+        Some(project) => format!(" Tasks — {} ", project.root.display()),
+        None => " Tasks ".to_string(),
+    };
+    let block = Block::bordered().title(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let tasks = visible_tasks(app);
+    let inner_width = inner.width as usize;
+    let content_height = inner.height.saturating_sub(1) as usize;
+    let name_width = (inner_width / 2).min(40).max(4);
+    let desc_width = inner_width.saturating_sub(name_width + 4);
+
+    let mut rows: Vec<Line> = Vec::new();
+    let mut selected_row = 0;
+    let mut current_group: Option<String> = None;
+    for (index, task) in tasks.iter().enumerate() {
+        let label = task.group_label();
+        if current_group.as_deref() != Some(label.as_str()) {
+            rows.push(Line::from(Span::styled(
+                label.clone(),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            current_group = Some(label);
+        }
+        if index == app.selected {
+            selected_row = rows.len();
+        }
+        let marker = if index == app.selected { "> " } else { "  " };
+        let mut spans = vec![
+            Span::raw(marker),
+            Span::styled(
+                truncate(&task.display_name(), name_width),
+                Style::default().add_modifier(if index == app.selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+            ),
+        ];
+        if desc_width > 2 {
+            if let Some(description) = &task.description {
+                let pad = name_width.saturating_sub(task.display_name().len()) + 2;
+                spans.push(Span::raw(" ".repeat(pad)));
+                spans.push(Span::styled(
+                    truncate(description, desc_width),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+        }
+        if index == app.selected {
+            rows.push(Line::from(spans).style(Style::default().bg(Color::DarkGray)));
+        } else {
+            rows.push(Line::from(spans));
+        }
+    }
+
+    if tasks.is_empty() {
+        rows.push(Line::from(Span::styled(
+            if app.filter.is_empty() {
+                "no tasks found"
+            } else {
+                "no matching tasks"
+            },
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+
+    let start = if rows.len() > content_height && content_height > 0 {
+        selected_row
+            .saturating_sub(content_height / 2)
+            .min(rows.len().saturating_sub(content_height))
+    } else {
+        0
+    };
+    let visible: Vec<Line> = rows
+        .into_iter()
+        .skip(start)
+        .take(content_height)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+
+    if inner.height > 1 {
+        let count = Line::from(Span::styled(
+            format!("{} of {} tasks", tasks.len(), app.tasks.tasks.len()),
+            Style::default().fg(Color::DarkGray),
+        ));
+        let y = inner.y + inner.height - 1;
+        frame.render_widget(
+            count,
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, State};
+    use crate::model::TaskList;
+    use crate::ui::test_util::buffer_text;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    const TASKS: &str = r#"{"schema":1,"root":"/p","tasks":[
+      {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"Assembles the outputs","internal":false},
+      {"projectPath":":app","name":"assembleDebug","path":":app:assembleDebug","group":"build","description":"Builds debug","internal":false},
+      {"projectPath":":app","name":"help","path":":app:help","group":null,"description":null,"internal":true},
+      {"projectPath":":app","name":"notes","path":":app:notes","group":null,"description":"Prints notes","internal":false}]}"#;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.state = State::Browsing;
+        app.tasks = TaskList::from_json(TASKS.as_bytes()).unwrap();
+        app.tasks.sorted();
+        app
+    }
+
+    fn render(app: &App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| super::draw(f, f.area(), app)).unwrap();
+        buffer_text(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn renders_group_headers_and_tasks() {
+        let text = render(&app(), 100, 20);
+        assert!(text.contains("build"), "got:\n{text}");
+        assert!(text.contains("assembleDebug"), "got:\n{text}");
+        assert!(text.contains("Builds debug"), "got:\n{text}");
+    }
+
+    #[test]
+    fn hides_internal_tasks_by_default_and_shows_on_toggle() {
+        let hidden = render(&app(), 100, 20);
+        assert!(!hidden.contains(":app:help"), "got:\n{hidden}");
+        let mut a = app();
+        a.show_internal = true;
+        let shown = render(&a, 100, 20);
+        assert!(shown.contains(":app:help"), "got:\n{shown}");
+    }
+
+    #[test]
+    fn ungrouped_described_task_stays_visible() {
+        let text = render(&app(), 100, 20);
+        assert!(text.contains(":app:notes"), "got:\n{text}");
+    }
+
+    #[test]
+    fn marks_the_selected_row() {
+        let mut a = app();
+        a.selected = 1;
+        let text = render(&a, 100, 20);
+        assert!(text.contains(">"), "got:\n{text}");
+        assert_eq!(selected_task(&a).unwrap().name, "assemble");
+    }
+
+    #[test]
+    fn long_descriptions_are_truncated_not_wrapped() {
+        let mut a = app();
+        a.tasks.tasks[0].description = Some("x".repeat(300));
+        let text = render(&a, 60, 20);
+        assert!(text.contains('…'), "got:\n{text}");
+    }
+}

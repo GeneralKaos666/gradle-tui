@@ -14,6 +14,14 @@ pub struct Task {
 }
 
 impl Task {
+    pub fn group_label(&self) -> String {
+        match (&self.group, self.internal) {
+            (Some(group), _) => group.clone(),
+            (None, true) => "internal".to_string(),
+            (None, false) => "other".to_string(),
+        }
+    }
+
     pub fn display_name(&self) -> String {
         if self.project_path == ":" {
             self.name.clone()
@@ -77,11 +85,7 @@ impl TaskList {
     pub fn groups(&self) -> Vec<(String, Vec<&Task>)> {
         let mut groups: Vec<(String, Vec<&Task>)> = Vec::new();
         for task in &self.tasks {
-            let label = match (&task.group, task.internal) {
-                (Some(group), _) => group.clone(),
-                (None, true) => "internal".to_string(),
-                (None, false) => "other".to_string(),
-            };
+            let label = task.group_label();
             match groups.last_mut() {
                 Some((current, tasks)) if *current == label => tasks.push(task),
                 _ => groups.push((label, vec![task])),
