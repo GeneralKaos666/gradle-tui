@@ -1,0 +1,18 @@
+[package]
+name = "gradle-tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+crossterm = "0.29.0"
+dirs = "7.0.0"
+nix = { version = "0.32.0", features = ["signal"] }
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
