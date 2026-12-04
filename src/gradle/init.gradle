@@ -1,0 +1,40 @@
+import groovy.json.JsonOutput
+
+gradle.rootProject { root ->
+    root.tasks.register('gradleTuiDump') {
+        group = 'gradle-tui'
+        description = 'Dumps task metadata as JSON for gradle-tui'
+
+        doLast {
+            def outPath = gradle.startParameter
+                .projectProperties['gradleTuiOut']
+            if (outPath == null) {
+                throw new GradleException('gradleTuiOut not set')
+            }
+
+            def records = []
+            root.allprojects.each { p ->
+                p.tasks.each { t ->
+                    records << [
+                        projectPath: p.path,
+                        name: t.name,
+                        path: t.path,
+                        group: t.group,
+                        description: t.description,
+                        internal: (t.group == null && t.description == null)
+                    ]
+                }
+            }
+
+            def payload = [
+                schema: 1,
+                gradleVersion: gradle.gradleVersion,
+                root: root.projectDir.absolutePath,
+                tasks: records
+            ]
+
+            new File(outPath).setText(
+                JsonOutput.toJson(payload), 'UTF-8')
+        }
+    }
+}
