@@ -1,8 +1,10 @@
 use std::time::Instant;
 
+use crate::gradle::discovery::DiscoveryOutput;
 use crate::gradle::project::Project;
-use crate::gradle::runner::RunSpec;
-use crate::model::{ExitInfo, TaskList};
+use crate::gradle::runner::{tokenize_args, RunSpec, RunnerMsg};
+use crate::input::{Action, InputMode};
+use crate::model::{ExitInfo, Task, TaskList};
 use crate::ui::log::LogBuffer;
 
 pub const LOG_CAPACITY: usize = 10_000;
@@ -53,6 +55,7 @@ pub struct App {
     pub spinner: usize,
     pub notice: Option<String>,
     pub quit_armed_at: Option<Instant>,
+    pub refresh_requested: bool,
 }
 
 impl App {
@@ -80,6 +83,407 @@ impl App {
             spinner: 0,
             notice: None,
             quit_armed_at: None,
+            refresh_requested: false,
         }
+    }
+
+    pub fn filtered(&self) -> Vec<&Task> {
+        self.tasks
+            .filter(&self.filter)
+            .into_iter()
+            .filter(|task| self.show_internal || !task.internal)
+            .collect()
+    }
+
+    pub fn mode(&self) -> InputMode {
+        if self.help {
+            InputMode::Help
+        } else if self.args_input.is_some() {
+            InputMode::Args
+        } else if self.filter_active {
+            InputMode::Filter
+        } else {
+            InputMode::Normal
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, State::Running | State::Cancelling)
+    }
+
+    fn clamp_selection(&mut self) {
+        let max = self.filtered().len().saturating_sub(1);
+        self.selected = self.selected.min(max);
+    }
+
+    fn selected_path(&self) -> Option<String> {
+        self.filtered().get(self.selected).map(|task| task.path.clone())
+    }
+
+    fn start_run(&mut self, spec: RunSpec) {
+        self.command = self
+            .project
+            .as_ref()
+            .map(|project| crate::gradle::runner::render_command(&project.entry, &spec));
+        self.run = Some(spec.clone());
+        self.pending_run = Some(spec);
+        self.started = Some(Instant::now());
+        self.exit = None;
+        self.state = State::Running;
+        self.notice = None;
+        self.quit_armed_at = None;
+    }
+
+    pub fn apply(&mut self, action: Action) -> Control {
+        match action {
+            Action::Quit => {
+                if self.is_running() {
+                    let armed = self
+                        .quit_armed_at
+                        .map(|at| at.elapsed() < std::time::Duration::from_secs(2))
+                        .unwrap_or(false);
+                    if armed {
+                        return Control::Quit;
+                    }
+                    self.quit_armed_at = Some(Instant::now());
+                    self.notice = Some("press q again to quit while building".to_string());
+                    return Control::Continue;
+                }
+                return Control::Quit;
+            }
+            Action::Interrupt => {
+                if self.is_running() {
+                    self.state = State::Cancelling;
+                } else {
+                    return Control::Quit;
+                }
+            }
+            Action::CancelBuild => {
+                if self.is_running() {
+                    self.state = State::Cancelling;
+                }
+            }
+            Action::OpenFilter => {
+                self.filter_active = true;
+                self.notice = None;
+            }
+            Action::FilterChar(c) => {
+                if let Some(input) = self.args_input.as_mut() {
+                    input.push(c);
+                } else if self.filter_active {
+                    self.filter.push(c);
+                    self.selected = 0;
+                }
+            }
+            Action::Backspace => {
+                if let Some(input) = self.args_input.as_mut() {
+                    input.pop();
+                } else if self.filter_active {
+                    self.filter.pop();
+                    self.selected = 0;
+                }
+            }
+            Action::CloseInput => {
+                if self.args_input.is_some() {
+                    self.args_input = None;
+                } else {
+                    self.filter.clear();
+                    self.filter_active = false;
+                    self.selected = 0;
+                }
+            }
+            Action::OpenArgs => {
+                let current = if !self.pending_args.is_empty() {
+                    self.pending_args.join(" ")
+                } else {
+                    self.last_run
+                        .as_ref()
+                        .map(|run| run.extra_args.join(" "))
+                        .unwrap_or_default()
+                };
+                self.args_input = Some(current);
+            }
+            Action::ConfirmArgs => {
+                if let Some(input) = self.args_input.clone() {
+                    match tokenize_args(&input) {
+                        Ok(args) => {
+                            self.pending_args = args;
+                            self.args_input = None;
+                            self.notice = None;
+                        }
+                        Err(error) => self.notice = Some(error.to_string()),
+                    }
+                }
+            }
+            Action::RunSelected => {
+                if self.is_running() {
+                    self.notice = Some("a build is already running".to_string());
+                } else if matches!(self.state, State::Failed(_)) {
+                    self.notice = Some("no task list — press R to retry".to_string());
+                } else if let Some(path) = self.selected_path() {
+                    self.start_run(RunSpec {
+                        task_path: path,
+                        extra_args: self.pending_args.clone(),
+                    });
+                } else {
+                    self.notice = Some("no task selected".to_string());
+                }
+            }
+            Action::Rerun => {
+                if self.is_running() {
+                    self.notice = Some("a build is already running".to_string());
+                } else if let Some(spec) = self.last_run.clone() {
+                    self.start_run(spec);
+                } else {
+                    self.notice = Some("nothing to rerun yet".to_string());
+                }
+            }
+            Action::ToggleInternal => {
+                self.show_internal = !self.show_internal;
+                self.clamp_selection();
+            }
+            Action::Refresh => {
+                self.refresh_requested = true;
+                self.state = State::Discovering;
+                self.notice = None;
+            }
+            Action::ToggleFocus => {
+                self.focus = match self.focus {
+                    Focus::Tasks => Focus::Log,
+                    Focus::Log => Focus::Tasks,
+                };
+            }
+            Action::Up => {
+                if self.focus == Focus::Log {
+                    self.log.scroll_up(1);
+                } else {
+                    self.selected = self.selected.saturating_sub(1);
+                }
+            }
+            Action::Down => {
+                if self.focus == Focus::Log {
+                    self.log.scroll_down(1);
+                } else {
+                    let max = self.filtered().len().saturating_sub(1);
+                    self.selected = (self.selected + 1).min(max);
+                }
+            }
+            Action::PageUp => self.log.scroll_up(10),
+            Action::PageDown => self.log.scroll_down(10),
+            Action::Top => {
+                if self.focus == Focus::Log {
+                    self.log.scroll_up(usize::MAX / 2);
+                } else {
+                    self.selected = 0;
+                }
+            }
+            Action::Bottom => {
+                if self.focus == Focus::Log {
+                    self.log.scroll_to_bottom();
+                } else {
+                    self.selected = self.filtered().len().saturating_sub(1);
+                }
+            }
+            Action::ToggleFollow => {
+                let follow = self.log.follow();
+                self.log.set_follow(!follow);
+            }
+            Action::OpenHelp => self.help = true,
+            Action::CloseHelp => self.help = false,
+        }
+        Control::Continue
+    }
+
+    pub fn take_pending_run(&mut self) -> Option<RunSpec> {
+        self.pending_run.take()
+    }
+
+    pub fn handle_discovery(&mut self, result: anyhow::Result<DiscoveryOutput>) {
+        match result {
+            Ok(output) => {
+                self.tasks = output.list;
+                self.tasks.sorted();
+                self.state = State::Browsing;
+                self.failure = None;
+                self.selected = 0;
+                self.notice = output.warning;
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(20);
+                let failure = Failure {
+                    title: "task discovery failed".to_string(),
+                    body: lines[start..].join("\n"),
+                    hint: "press R to retry".to_string(),
+                };
+                self.failure = Some(failure.clone());
+                self.state = State::Failed(failure);
+            }
+        }
+    }
+
+    pub fn handle_runner_msg(&mut self, msg: RunnerMsg) {
+        match msg {
+            RunnerMsg::Spawned { command } => self.command = Some(command),
+            RunnerMsg::Log(line) => self.log.push(line.bytes),
+            RunnerMsg::Finished(exit) => {
+                self.exit = Some(exit);
+                self.state = State::Browsing;
+                self.last_run = self.run.take();
+                self.pending_run = None;
+                self.quit_armed_at = None;
+            }
+            RunnerMsg::FailedToStart(error) => {
+                self.notice = Some(error);
+                self.state = State::Browsing;
+                self.run = None;
+                self.pending_run = None;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Continue,
+    Quit,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LogLine, LogStream};
+
+    const TASKS: &str = r#"{"schema":1,"root":"/p","tasks":[
+      {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false},
+      {"projectPath":":app","name":"test","path":":app:test","group":"verification","description":"T","internal":false}]}"#;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(TASKS.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        app
+    }
+
+    #[test]
+    fn discovery_success_enters_browsing() {
+        let app = app();
+        assert!(matches!(app.state, State::Browsing));
+        assert_eq!(app.filtered().len(), 2);
+    }
+
+    #[test]
+    fn discovery_failure_enters_failed_with_body() {
+        let mut app = App::new();
+        app.handle_discovery(Err(anyhow::anyhow!("gradle exploded\nline two")));
+        match &app.state {
+            State::Failed(f) => {
+                assert!(f.title.contains("discovery"), "title: {}", f.title);
+                assert!(f.body.contains("line two"), "body: {}", f.body);
+                assert!(!f.hint.is_empty());
+            }
+            other => panic!("state was {other:?}"),
+        }
+    }
+
+    #[test]
+    fn navigation_moves_selection_and_clamps() {
+        let mut app = app();
+        app.apply(Action::Down);
+        app.apply(Action::Down);
+        assert_eq!(app.selected, 1);
+        app.apply(Action::Up);
+        app.apply(Action::Up);
+        assert_eq!(app.selected, 0);
+        app.apply(Action::Bottom);
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn filter_narrows_the_visible_list() {
+        let mut app = app();
+        app.apply(Action::OpenFilter);
+        for c in "test".chars() { app.apply(Action::FilterChar(c)); }
+        assert_eq!(app.mode(), InputMode::Filter);
+        assert_eq!(app.filtered().len(), 1);
+        app.apply(Action::CloseInput);
+        assert_eq!(app.filtered().len(), 2);
+        assert!(app.filter.is_empty());
+    }
+
+    #[test]
+    fn enter_while_running_is_refused() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        app.apply(Action::RunSelected);
+        assert!(app.notice.as_deref().unwrap_or("").contains("already running"));
+    }
+
+    #[test]
+    fn interrupt_while_running_cancels_instead_of_quitting() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        let control = app.apply(Action::Interrupt);
+        assert!(matches!(control, Control::Continue));
+        assert!(matches!(app.state, State::Cancelling));
+    }
+
+    #[test]
+    fn quit_asks_for_confirmation_while_running() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        let control = app.apply(Action::Quit);
+        assert!(matches!(control, Control::Continue));
+        assert!(app.notice.as_deref().unwrap_or("").contains("press q again"));
+        let again = app.apply(Action::Quit);
+        assert!(matches!(again, Control::Quit));
+    }
+
+    #[test]
+    fn finished_run_is_recorded_and_output_kept() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec![] });
+        app.handle_runner_msg(RunnerMsg::Log(LogLine { stream: LogStream::Stdout, bytes: b"hi".to_vec() }));
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo { code: Some(0), signal: None, cancelled: false, killed: false }));
+        assert!(matches!(app.state, State::Browsing));
+        assert_eq!(app.log.len(), 1);
+        assert_eq!(app.last_run.as_ref().unwrap().task_path, ":app:test");
+    }
+
+    #[test]
+    fn rerun_uses_last_task_and_args() {
+        let mut app = app();
+        app.last_run = Some(RunSpec { task_path: ":app:test".into(), extra_args: vec!["--info".into()] });
+        app.apply(Action::Rerun);
+        assert_eq!(app.run.as_ref().unwrap().task_path, ":app:test");
+        assert_eq!(app.run.as_ref().unwrap().extra_args, vec!["--info"]);
+        assert_eq!(app.pending_run.as_ref().unwrap().task_path, ":app:test");
+    }
+
+    #[test]
+    fn args_prompt_starts_from_last_args_and_splits_on_confirm() {
+        let mut app = app();
+        app.last_run = Some(RunSpec { task_path: ":assemble".into(), extra_args: vec!["--info".into()] });
+        app.apply(Action::OpenArgs);
+        assert_eq!(app.args_input.as_deref(), Some("--info"));
+        app.args_input = Some("--offline -Pfoo=bar".into());
+        app.apply(Action::ConfirmArgs);
+        assert!(app.args_input.is_none());
+        assert_eq!(app.pending_args, vec!["--offline", "-Pfoo=bar"]);
+    }
+
+    #[test]
+    fn toggle_internal_flips_visibility() {
+        let mut app = app();
+        assert!(!app.show_internal);
+        app.apply(Action::ToggleInternal);
+        assert!(app.show_internal);
     }
 }

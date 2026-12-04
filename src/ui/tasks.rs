@@ -9,11 +9,7 @@ use crate::app::App;
 use crate::model::Task;
 
 pub fn visible_tasks(app: &App) -> Vec<&Task> {
-    app.tasks
-        .filter(&app.filter)
-        .into_iter()
-        .filter(|task| app.show_internal || !task.internal)
-        .collect()
+    app.filtered()
 }
 
 pub fn selected_task(app: &App) -> Option<&Task> {
