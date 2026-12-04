@@ -24,6 +24,7 @@ pub fn dump_args(init: &Path, out: &Path) -> Vec<String> {
         "-Dorg.gradle.configureondemand=false".to_string(),
         "--quiet".to_string(),
         "--console=plain".to_string(),
+        "--no-configuration-cache".to_string(),
     ]
 }
 
@@ -161,7 +162,7 @@ pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
     let (program, prefix) = project.entry.program();
     let output = Command::new(program)
         .args(prefix)
-        .args(["tasks", "--all", "--console=plain"])
+        .args(["tasks", "--all", "--console=plain", "--no-configuration-cache"])
         .output()
         .context("failed to start gradle tasks")?;
     if !output.status.success() {
@@ -218,6 +219,7 @@ mod tests {
         assert!(args.contains(&"--console=plain".to_string()));
         assert!(args.contains(&"--quiet".to_string()));
         assert!(args.contains(&"-Dorg.gradle.configureondemand=false".to_string()));
+        assert!(args.contains(&"--no-configuration-cache".to_string()));
     }
 
     #[test]
