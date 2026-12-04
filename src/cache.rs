@@ -29,6 +29,8 @@ struct CacheFile {
     entry: String,
     fingerprint: Vec<(String, u64)>,
     list: TaskList,
+    #[serde(default)]
+    warning: Option<String>,
 }
 
 impl Cache {
@@ -53,23 +55,44 @@ impl Cache {
     }
 
     pub fn load(&self, root: &Path, entry: &EntryPoint) -> Option<TaskList> {
-        let bytes = fs::read(self.path(root)).ok()?;
-        let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
-        if file.schema != 1 || file.entry != entry.label() {
-            return None;
-        }
-        if file.fingerprint != fingerprint(root) {
-            return None;
-        }
-        Some(file.list)
+        self.load_with_warning(root, entry).map(|(list, _)| list)
     }
 
+    pub fn load_with_warning(
+        &self,
+        root: &Path,
+        entry: &EntryPoint,
+    ) -> Option<(TaskList, Option<String>)> {
+        let bytes = fs::read(self.path(root)).ok()?;
+        let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
+        if file.schema != 1
+            || file.list.schema != 1
+            || file.entry != entry.label()
+            || file.fingerprint != fingerprint(root)
+        {
+            return None;
+        }
+        Some((file.list, file.warning))
+    }
+
+    #[cfg(test)]
     pub fn store(&self, root: &Path, entry: &EntryPoint, list: &TaskList) -> anyhow::Result<()> {
+        self.store_with_warning(root, entry, list, None)
+    }
+
+    pub fn store_with_warning(
+        &self,
+        root: &Path,
+        entry: &EntryPoint,
+        list: &TaskList,
+        warning: Option<String>,
+    ) -> anyhow::Result<()> {
         let file = CacheFile {
             schema: 1,
             entry: entry.label(),
             fingerprint: fingerprint(root),
             list: list.clone(),
+            warning,
         };
         let path = self.path(root);
         if let Some(parent) = path.parent() {
@@ -183,6 +206,35 @@ mod tests {
         cache.store(&root, &entry(&root), &list()).unwrap();
         let other = EntryPoint::Wrapper(root.join("gradlew"));
         assert!(cache.load(&root, &other).is_none());
+    }
+
+    #[test]
+    fn warning_survives_a_cache_round_trip() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache
+            .store_with_warning(&root, &entry(&root), &list(), Some("fell back".to_string()))
+            .unwrap();
+        let (loaded, warning) = cache.load_with_warning(&root, &entry(&root)).unwrap();
+        assert_eq!(loaded.tasks.len(), 1);
+        assert_eq!(warning.as_deref(), Some("fell back"));
+    }
+
+    #[test]
+    fn cache_with_wrong_inner_schema_is_ignored() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache.store(&root, &entry(&root), &list()).unwrap();
+        let path = cache.path(&root);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["list"]["schema"] = serde_json::json!(99);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(cache.load(&root, &entry(&root)).is_none());
     }
 
     #[test]

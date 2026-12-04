@@ -87,6 +87,19 @@ impl App {
         }
     }
 
+    pub fn preview_command(&self) -> Option<String> {
+        let project = self.project.as_ref()?;
+        let tasks = self.filtered();
+        let task = tasks.get(self.selected)?;
+        Some(crate::gradle::runner::render_command(
+            &project.entry,
+            &RunSpec {
+                task_path: task.path.clone(),
+                extra_args: self.pending_args.clone(),
+            },
+        ))
+    }
+
     pub fn filtered(&self) -> Vec<&Task> {
         self.tasks
             .filter(&self.filter)
@@ -550,6 +563,47 @@ mod tests {
             warning: None,
         }));
         assert!(matches!(app.state, State::Running));
+    }
+
+    #[test]
+    fn ctrl_c_seam_cancels_the_spawned_runner() {
+        use crate::gradle::project::{EntryPoint, Project};
+        use crate::gradle::runner::{CancelPolicy, Runner};
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let shim = dir.path().join("gradle");
+        fs::write(&shim, "#!/bin/sh\ntrap 'exit 130' INT\nsleep 10\n").unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath(shim),
+        };
+
+        let mut app = app();
+        app.project = Some(project.clone());
+        app.tasks = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"test","path":":test","group":"verification","description":"T","internal":false}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        app.selected = 0;
+
+        app.apply(Action::RunSelected);
+        let spec = app.take_pending_run().unwrap();
+        let (runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        app.apply(Action::Interrupt);
+        assert!(matches!(app.state, State::Cancelling));
+
+        runner.cancel();
+        for msg in rx {
+            app.handle_runner_msg(msg);
+        }
+        assert!(matches!(app.state, State::Browsing));
+        assert!(app.exit.unwrap().cancelled);
     }
 
     #[test]

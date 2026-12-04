@@ -12,6 +12,7 @@ use crate::model::{Task, TaskList};
 pub const INIT_SCRIPT: &str = include_str!("init.gradle");
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
+#[derive(Debug)]
 pub struct DiscoveryOutput {
     pub list: TaskList,
     pub warning: Option<String>,
@@ -73,6 +74,7 @@ pub fn output_with_timeout(mut command: Command, timeout: Duration) -> anyhow::R
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    crate::gradle::runner::reset_signal_mask(&mut command);
     let mut child = command.spawn().context("failed to start gradle")?;
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -166,7 +168,7 @@ pub fn parse_tasks_text(text: &str) -> TaskList {
                     project_path: project_path_of(&path),
                     name: last_segment(line).to_string(),
                     path,
-                    group: group.clone(),
+                    group: None,
                     description: None,
                     internal: true,
                 });
@@ -233,22 +235,29 @@ pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
 }
 
 pub fn discover(project: &Project) -> anyhow::Result<DiscoveryOutput> {
-    match run_dump(project) {
-        Ok(list) => Ok(DiscoveryOutput {
-            list,
-            warning: None,
-        }),
-        Err(dump_error) => match run_fallback(project) {
-            Ok(list) => Ok(DiscoveryOutput {
+    let dump_error = match run_dump(project) {
+        Ok(list) if !list.tasks.is_empty() => {
+            return Ok(DiscoveryOutput {
                 list,
-                warning: Some(format!(
-                    "task dump failed ({dump_error:#}); fell back to tasks --all"
-                )),
-            }),
-            Err(fallback_error) => {
-                bail!("task discovery failed.\ndump: {dump_error:#}\nfallback: {fallback_error:#}")
-            }
-        },
+                warning: None,
+            });
+        }
+        Ok(_) => "dump returned no tasks".to_string(),
+        Err(error) => format!("{error:#}"),
+    };
+    match run_fallback(project) {
+        Ok(list) if !list.tasks.is_empty() => Ok(DiscoveryOutput {
+            list,
+            warning: Some(format!(
+                "task dump failed ({dump_error}); fell back to tasks --all"
+            )),
+        }),
+        Ok(_) => {
+            bail!("no tasks found. dump: {dump_error}; fallback: tasks --all returned no tasks")
+        }
+        Err(fallback_error) => {
+            bail!("task discovery failed.\ndump: {dump_error}\nfallback: {fallback_error:#}")
+        }
     }
 }
 
@@ -387,6 +396,39 @@ EOF"#,
     }
 
     #[test]
+    fn group_headers_are_unique_after_sorting() {
+        let text = include_str!("../../tests/fixtures/tasks-gradle9.txt");
+        let mut list = parse_tasks_text(text);
+        list.sorted();
+        let labels: Vec<String> = list.groups().into_iter().map(|(label, _)| label).collect();
+        let mut unique = labels.clone();
+        unique.dedup();
+        assert_eq!(labels, unique);
+    }
+
+    #[test]
+    fn discover_errors_when_both_attempts_find_no_tasks() {
+        let dir = TempDir::new().unwrap();
+        let entry = shim(
+            &dir,
+            r#"case "$*" in
+  *gradleTuiDump*) out=""
+    for a in "$@"; do
+      case "$a" in -PgradleTuiOut=*) out="${a#-PgradleTuiOut=}" ;; esac
+    done
+    printf '{"schema":1,"tasks":[]}' > "$out" ;;
+  *) echo "Tasks runnable from root project" ;;
+esac"#,
+        );
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry,
+        };
+        let error = discover(&project).unwrap_err();
+        assert!(format!("{error:#}").contains("no tasks"), "got: {error:#}");
+    }
+
+    #[test]
     fn undescribed_task_is_internal() {
         let text = include_str!("../../tests/fixtures/tasks-gradle9.txt");
         let list = parse_tasks_text(text);
@@ -409,6 +451,15 @@ EOF"#,
 mod smoke_tests {
     use super::*;
     use crate::gradle::project::find_project;
+
+    #[test]
+    #[ignore]
+    fn dumps_the_committed_fixture() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello");
+        let project = find_project(&root, std::env::var_os("PATH").as_deref()).unwrap();
+        let list = run_dump(&project).unwrap();
+        assert!(list.tasks.iter().any(|task| task.name == "hello"));
+    }
 
     #[test]
     #[ignore]

@@ -132,7 +132,22 @@ pub fn build_command(project: &Project, spec: &RunSpec) -> Command {
         .args(prefix)
         .arg(&spec.task_path)
         .args(&spec.extra_args);
+    reset_signal_mask(&mut command);
     command
+}
+
+pub fn reset_signal_mask(command: &mut Command) {
+    unsafe {
+        command.pre_exec(|| {
+            let empty = nix::sys::signal::SigSet::empty();
+            let _ = nix::sys::signal::pthread_sigmask(
+                nix::sys::signal::SigmaskHow::SIG_SETMASK,
+                Some(&empty),
+                None,
+            );
+            Ok(())
+        });
+    }
 }
 
 fn signal_group(pid: i32, signal: Signal) {
@@ -231,13 +246,12 @@ impl Runner {
             signal_group(pid, Signal::SIGTERM);
             thread::sleep(policy.term_grace);
             if !finished.load(Ordering::SeqCst) {
-                signal_group(pid, Signal::SIGKILL);
                 killed.store(true, Ordering::SeqCst);
+                signal_group(pid, Signal::SIGKILL);
             }
         });
     }
 
-    #[cfg(test)]
     pub fn pid(&self) -> i32 {
         self.pid
     }
@@ -542,6 +556,29 @@ mod run_tests {
         let project = shim(&dir, r"printf 'caf\303'; sleep 0.02; printf '\251\n'");
         let msgs = run(&project);
         assert_eq!(text(&msgs, LogStream::Stdout), vec!["café"]);
+    }
+
+    #[test]
+    fn children_start_with_an_unblocked_signal_mask() {
+        use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
+        let set = SigSet::from_iter([Signal::SIGINT]);
+        pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&set), None).unwrap();
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "kill -INT $$; echo alive");
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
+        let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        let exit = rx
+            .iter()
+            .find_map(|m| match m {
+                RunnerMsg::Finished(e) => Some(e),
+                _ => None,
+            })
+            .unwrap();
+        pthread_sigmask(SigmaskHow::SIG_UNBLOCK, Some(&set), None).unwrap();
+        assert_eq!(exit.signal, Some(2), "child inherited a blocked SIGINT");
     }
 
     #[test]

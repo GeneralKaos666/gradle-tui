@@ -144,6 +144,9 @@ pub fn parse(bytes: &[u8]) -> Vec<Span<'static>> {
                     }
                 }
             }
+            Some('(' | ')' | '*' | '+') => {
+                chars.next();
+            }
             Some(_) | None => {}
         }
     }
@@ -169,6 +172,12 @@ mod tests {
     #[test]
     fn unknown_sequences_are_dropped() {
         let spans = parse(b"\x1b]0;title\x07hi");
+        assert_eq!(text(&spans), "hi");
+    }
+
+    #[test]
+    fn charset_designator_is_dropped() {
+        let spans = parse(b"\x1b(Bhi");
         assert_eq!(text(&spans), "hi");
     }
 

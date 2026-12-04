@@ -73,10 +73,12 @@ cargo test
 cargo build --release
 ```
 
-The ignored smoke tests run against a real project:
+The ignored smoke tests include a committed minimal project and an optional
+external one:
 
 ```bash
-GRADLE_TUI_SMOKE_DIR=~/path/to/project cargo test -- --ignored --nocapture
+cargo test --bins -- --ignored --nocapture
+GRADLE_TUI_SMOKE_DIR=~/path/to/project cargo test --bins -- --ignored --nocapture
 ```
 
 ## License

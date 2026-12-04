@@ -27,6 +27,7 @@ use crate::gradle::discovery::{DiscoveryOutput, discover};
 use crate::gradle::project::find_project;
 use crate::gradle::runner::{CancelPolicy, Runner, RunnerMsg};
 use crate::input::map_key;
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 
 const USAGE: &str = "gradle-tui [PATH]
 
@@ -68,9 +69,31 @@ pub fn parse_args(args: Vec<String>) -> Result<Invocation> {
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen, Hide)?;
-    let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-    Ok(terminal)
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide) {
+        restore_terminal();
+        return Err(error.into());
+    }
+    match Terminal::new(CrosstermBackend::new(stdout)) {
+        Ok(terminal) => Ok(terminal),
+        Err(error) => {
+            restore_terminal();
+            Err(error.into())
+        }
+    }
+}
+
+fn block_termination_signals() -> Result<SigSet> {
+    let set = SigSet::from_iter([Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT]);
+    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&set), None)?;
+    Ok(set)
+}
+
+fn spawn_signal_thread(set: SigSet) {
+    thread::spawn(move || {
+        let signal = set.wait().unwrap_or(Signal::SIGTERM);
+        restore_terminal();
+        std::process::exit(128 + signal as i32);
+    });
 }
 
 fn restore_terminal() {
@@ -81,7 +104,9 @@ fn restore_terminal() {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
+        if std::thread::current().name() == Some("main") {
+            restore_terminal();
+        }
         previous(info);
     }));
 }
@@ -138,7 +163,12 @@ fn spawn_discovery(
         }
         let result = discover(&project);
         if let Ok(output) = &result {
-            let _ = cache.store(&project.root, &project.entry, &output.list);
+            let _ = cache.store_with_warning(
+                &project.root,
+                &project.entry,
+                &output.list,
+                output.warning.clone(),
+            );
         }
         let _ = tx.send(result);
     });
@@ -166,8 +196,10 @@ fn run_tui(start: PathBuf) -> Result<()> {
     app.project = project.clone();
     app.state = State::Discovering;
 
+    let signal_set = block_termination_signals().context("blocking termination signals")?;
     install_panic_hook();
     let mut terminal = setup_terminal()?;
+    spawn_signal_thread(signal_set);
 
     let (input_tx, input_rx) = channel();
     spawn_input_thread(input_tx);
@@ -235,9 +267,14 @@ fn run_tui(start: PathBuf) -> Result<()> {
                 } else {
                     match &app.project {
                         Some(found) => match Runner::spawn(found, &spec, CancelPolicy::default()) {
-                            Ok((spawned, rx)) => {
+                            Ok((spawned, rx)) if spawned.pid() > 0 => {
                                 runner = Some(spawned);
                                 runner_rx = Some(rx);
+                            }
+                            Ok((_spawned, rx)) => {
+                                for msg in rx {
+                                    app.handle_runner_msg(msg);
+                                }
                             }
                             Err(error) => {
                                 app.handle_runner_msg(RunnerMsg::FailedToStart(error.to_string()))

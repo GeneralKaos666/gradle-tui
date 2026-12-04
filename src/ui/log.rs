@@ -12,15 +12,23 @@ use crate::ui::ansi;
 pub struct LogBuffer {
     lines: VecDeque<Vec<u8>>,
     capacity: usize,
+    max_bytes: usize,
+    total_bytes: usize,
     follow: bool,
     scroll_offset: usize,
 }
 
 impl LogBuffer {
     pub fn new(capacity: usize) -> LogBuffer {
+        LogBuffer::with_limits(capacity, 32 * 1024 * 1024)
+    }
+
+    pub fn with_limits(capacity: usize, max_bytes: usize) -> LogBuffer {
         LogBuffer {
             lines: VecDeque::new(),
             capacity,
+            max_bytes,
+            total_bytes: 0,
             follow: true,
             scroll_offset: 0,
         }
@@ -32,22 +40,33 @@ impl LogBuffer {
     }
 
     pub fn push_line(&mut self, line: Vec<u8>, replace: bool) {
-        let line: Vec<u8> = line
+        let mut line: Vec<u8> = line
             .into_iter()
             .filter(|byte| *byte != b'\r' && *byte != b'\n')
             .collect();
         if line.is_empty() {
             return;
         }
-        if replace && !self.lines.is_empty() {
-            self.lines.pop_back();
+        line.truncate(self.max_bytes);
+        if replace
+            && !self.lines.is_empty()
+            && let Some(removed) = self.lines.pop_back()
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.len());
         }
+        self.total_bytes += line.len();
         self.lines.push_back(line);
-        while self.lines.len() > self.capacity {
-            self.lines.pop_front();
+        while self.lines.len() > self.capacity
+            || (self.total_bytes > self.max_bytes && self.lines.len() > 1)
+        {
+            if let Some(removed) = self.lines.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
         }
         if self.follow {
             self.scroll_offset = 0;
+        } else if !replace {
+            self.scroll_offset = (self.scroll_offset + 1).min(self.lines.len().saturating_sub(1));
         }
     }
 
@@ -122,7 +141,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     if app.log.is_empty() {
         let dim = Style::default().fg(Color::DarkGray);
-        let lines = match &app.command {
+        let preview = app.command.clone().or_else(|| app.preview_command());
+        let lines = match preview {
             Some(command) => vec![
                 Line::from(Span::styled(
                     format!("$ {command}"),
@@ -209,6 +229,25 @@ mod tests {
         let mut log = LogBuffer::new(10);
         log.push(b"\n".to_vec());
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn previews_the_command_before_the_first_run() {
+        let mut app = App::new();
+        app.project = Some(crate::gradle::project::Project {
+            root: std::path::PathBuf::from("/p"),
+            entry: crate::gradle::project::EntryPoint::Wrapper(std::path::PathBuf::from(
+                "/p/gradlew",
+            )),
+        });
+        app.tasks = crate::model::TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        let text = render(&app, 80, 10);
+        assert!(text.contains("$ ./gradlew :assemble"), "got:\n{text}");
     }
 
     #[test]
