@@ -1,6 +1,9 @@
 [package]
 description = "A terminal UI for running Gradle tasks"
 license = "MIT"
+readme = "README.md"
+keywords = ["gradle", "tui", "cli", "build"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
 name = "gradle-tui"
 version = "0.1.0"
 edition = "2024"

@@ -8,6 +8,12 @@ Rust, ratatui, no async runtime, no JVM embedding.
 ## Install
 
 ```bash
+cargo install gradle-tui
+```
+
+Or from a checkout:
+
+```bash
 cargo install --path .
 ```
 
