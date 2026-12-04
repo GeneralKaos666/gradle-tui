@@ -31,6 +31,7 @@ impl Default for CancelPolicy {
 }
 
 impl CancelPolicy {
+    #[cfg(test)]
     pub fn fast() -> Self {
         CancelPolicy {
             int_grace: Duration::from_millis(100),
@@ -195,6 +196,7 @@ impl Runner {
         });
     }
 
+    #[cfg(test)]
     pub fn pid(&self) -> i32 {
         self.pid
     }

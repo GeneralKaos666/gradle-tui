@@ -82,6 +82,7 @@ impl TaskList {
         });
     }
 
+    #[allow(dead_code)] // exercised by tests; kept as the grouping API
     pub fn groups(&self) -> Vec<(String, Vec<&Task>)> {
         let mut groups: Vec<(String, Vec<&Task>)> = Vec::new();
         for task in &self.tasks {

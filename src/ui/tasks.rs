@@ -12,6 +12,7 @@ pub fn visible_tasks(app: &App) -> Vec<&Task> {
     app.filtered()
 }
 
+#[cfg(test)]
 pub fn selected_task(app: &App) -> Option<&Task> {
     visible_tasks(app).get(app.selected).copied()
 }
@@ -49,7 +50,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let tasks = visible_tasks(app);
     let inner_width = inner.width as usize;
     let content_height = inner.height.saturating_sub(1) as usize;
-    let name_width = (inner_width / 2).min(40).max(4);
+    let name_width = (inner_width / 2).clamp(4, 40);
     let desc_width = inner_width.saturating_sub(name_width + 4);
 
     let mut rows: Vec<Line> = Vec::new();
@@ -81,8 +82,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 }),
             ),
         ];
-        if desc_width > 2 {
-            if let Some(description) = &task.description {
+        if desc_width > 2
+            && let Some(description) = &task.description {
                 let pad = name_width.saturating_sub(task.display_name().len()) + 2;
                 spans.push(Span::raw(" ".repeat(pad)));
                 spans.push(Span::styled(
@@ -90,7 +91,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     Style::default().fg(Color::DarkGray),
                 ));
             }
-        }
         if index == app.selected {
             rows.push(Line::from(spans).style(Style::default().bg(Color::DarkGray)));
         } else {

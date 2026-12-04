@@ -41,12 +41,7 @@ impl LogBuffer {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.lines.clear();
-        self.scroll_offset = 0;
-        self.follow = true;
-    }
-
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.lines.len()
     }

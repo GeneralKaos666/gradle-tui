@@ -5,4 +5,241 @@ mod input;
 mod model;
 mod ui;
 
-fn main() {}
+use std::io::Stdout;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use crossterm::event::{self, Event, KeyEvent};
+use crossterm::execute;
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::cursor::{Hide, Show};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use crate::app::{App, Control, State};
+use crate::cache::Cache;
+use crate::gradle::discovery::{discover, DiscoveryOutput};
+use crate::gradle::project::find_project;
+use crate::gradle::runner::{CancelPolicy, Runner, RunnerMsg};
+use crate::input::map_key;
+
+const USAGE: &str = "gradle-tui [PATH]
+
+Run Gradle tasks from a terminal UI. PATH defaults to the current directory.
+
+  / search   enter run   a args   c cancel   r rerun   ? help   q quit";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Invocation {
+    Run { start: PathBuf },
+    Help,
+    Version,
+}
+
+pub fn parse_args(args: Vec<String>) -> Result<Invocation> {
+    let mut start = None;
+    for arg in args.into_iter().skip(1) {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Invocation::Help),
+            "--version" | "-V" => return Ok(Invocation::Version),
+            value if value.starts_with('-') => {
+                bail!("unknown argument: {value}\n\n{USAGE}")
+            }
+            value => {
+                if start.is_some() {
+                    bail!("unexpected extra path: {value}");
+                }
+                start = Some(PathBuf::from(value));
+            }
+        }
+    }
+    let start = match start {
+        Some(path) => path,
+        None => std::env::current_dir().context("resolving the current directory")?,
+    };
+    Ok(Invocation::Run { start })
+}
+
+fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen, Hide)?;
+    let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    Ok(terminal)
+}
+
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(std::io::stdout(), LeaveAlternateScreen, Show);
+}
+
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        previous(info);
+    }));
+}
+
+fn spawn_input_thread(tx: Sender<KeyEvent>) {
+    thread::spawn(move || loop {
+        match event::poll(Duration::from_millis(100)) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(key)) => {
+                    if tx.send(key).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            },
+            Ok(false) => {}
+            Err(_) => break,
+        }
+    });
+}
+
+fn spawn_discovery(
+    project: gradle::project::Project,
+    cache: Cache,
+    force: bool,
+    tx: Sender<anyhow::Result<DiscoveryOutput>>,
+) {
+    thread::spawn(move || {
+        if !force
+            && let Some(list) = cache.load(&project.root, &project.entry) {
+                let _ = tx.send(Ok(DiscoveryOutput { list, warning: None }));
+                return;
+            }
+        let result = discover(&project);
+        if let Ok(output) = &result {
+            let _ = cache.store(&project.root, &project.entry, &output.list);
+        }
+        let _ = tx.send(result);
+    });
+}
+
+fn main() -> Result<()> {
+    match parse_args(std::env::args().collect())? {
+        Invocation::Help => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Invocation::Version => {
+            println!("gradle-tui {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Invocation::Run { start } => run_tui(start),
+    }
+}
+
+fn run_tui(start: PathBuf) -> Result<()> {
+    let path_env = std::env::var_os("PATH");
+    let cache = Cache::user();
+    let mut project = find_project(&start, path_env.as_deref()).ok();
+    let mut app = App::new();
+    app.project = project.clone();
+    app.state = State::Discovering;
+
+    install_panic_hook();
+    let mut terminal = setup_terminal()?;
+
+    let (input_tx, input_rx) = channel();
+    spawn_input_thread(input_tx);
+
+    let (disc_tx, disc_rx) = channel();
+    match &project {
+        Some(found) => spawn_discovery(found.clone(), cache.clone(), false, disc_tx.clone()),
+        None => app.handle_discovery(Err(anyhow::anyhow!(
+            "no settings.gradle, settings.gradle.kts, build.gradle, or build.gradle.kts found in {} or any parent",
+            start.display()
+        ))),
+    }
+
+    let mut runner: Option<Runner> = None;
+    let mut runner_rx: Option<Receiver<RunnerMsg>> = None;
+
+    let outcome: Result<()> = (|| {
+        loop {
+            if app.refresh_requested {
+                app.refresh_requested = false;
+                if project.is_none() {
+                    project = find_project(&start, path_env.as_deref()).ok();
+                    app.project = project.clone();
+                }
+                match &project {
+                    Some(found) => {
+                        spawn_discovery(found.clone(), cache.clone(), true, disc_tx.clone())
+                    }
+                    None => app.handle_discovery(Err(anyhow::anyhow!(
+                        "no gradle project found in {} or any parent",
+                        start.display()
+                    ))),
+                }
+            }
+
+            for result in disc_rx.try_iter() {
+                app.handle_discovery(result);
+            }
+
+            if let Some(rx) = &runner_rx {
+                let mut finished = false;
+                for msg in rx.try_iter() {
+                    finished |= matches!(msg, RunnerMsg::Finished(_));
+                    app.handle_runner_msg(msg);
+                }
+                if finished {
+                    runner = None;
+                    runner_rx = None;
+                }
+            }
+
+            if matches!(app.state, State::Cancelling)
+                && let Some(active) = &runner {
+                    active.cancel();
+                }
+
+            if let Some(spec) = app.take_pending_run() {
+                match &app.project {
+                    Some(found) => match Runner::spawn(found, &spec, CancelPolicy::default()) {
+                        Ok((spawned, rx)) => {
+                            runner = Some(spawned);
+                            runner_rx = Some(rx);
+                        }
+                        Err(error) => app.handle_runner_msg(RunnerMsg::FailedToStart(
+                            error.to_string(),
+                        )),
+                    },
+                    None => app.handle_runner_msg(RunnerMsg::FailedToStart(
+                        "no gradle project loaded".to_string(),
+                    )),
+                }
+            }
+
+            terminal.draw(|frame| ui::draw(frame, &app))?;
+
+            match input_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(key) => {
+                    let mode = app.mode();
+                    if let Some(action) = map_key(key, mode)
+                        && matches!(app.apply(action), Control::Quit) {
+                            break;
+                        }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if app.is_running() {
+                        app.spinner = app.spinner.wrapping_add(1);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        Ok(())
+    })();
+
+    restore_terminal();
+    outcome
+}

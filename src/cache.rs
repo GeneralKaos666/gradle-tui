@@ -40,7 +40,7 @@ impl Cache {
         let base = dirs::cache_dir()
             .map(|dir| dir.join("gradle-tui"))
             .unwrap_or_else(|| std::env::temp_dir().join("gradle-tui"));
-        Cache { base }
+        Cache::new(base)
     }
 
     pub fn path(&self, root: &Path) -> PathBuf {
@@ -87,10 +87,6 @@ impl Cache {
         fs::rename(&tmp, &path)
             .with_context(|| format!("moving cache into {}", path.display()))?;
         Ok(())
-    }
-
-    pub fn clear(&self, root: &Path) {
-        let _ = fs::remove_file(self.path(root));
     }
 }
 
