@@ -1,7 +1,8 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
@@ -9,6 +10,7 @@ use crate::gradle::project::Project;
 use crate::model::{Task, TaskList};
 
 pub const INIT_SCRIPT: &str = include_str!("init.gradle");
+pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub struct DiscoveryOutput {
     pub list: TaskList,
@@ -50,6 +52,53 @@ fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
     lines[start..].join("\n")
 }
 
+fn drain_bytes<R: Read + Send + 'static>(reader: Option<R>) -> Vec<u8> {
+    let Some(mut reader) = reader else {
+        return Vec::new();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = reader.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
+}
+
+pub fn output_with_timeout(mut command: Command, timeout: Duration) -> anyhow::Result<Output> {
+    use std::os::unix::process::CommandExt;
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = command.spawn().context("failed to start gradle")?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let pid = child.id() as i32;
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            let _ = child.wait();
+            anyhow::bail!("gradle timed out after {}s", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stdout = drain_bytes(child.stdout.take());
+    let stderr = drain_bytes(child.stderr.take());
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn run_dump(project: &Project) -> anyhow::Result<TaskList> {
     let mut init = tempfile::Builder::new()
         .prefix("gradle-tui-init-")
@@ -60,9 +109,10 @@ pub fn run_dump(project: &Project) -> anyhow::Result<TaskList> {
     let out_dir = tempfile::tempdir()?;
     let out = out_dir.path().join("tasks.json");
 
-    let output = build_dump_command(project, init.path(), &out)
-        .output()
-        .context("failed to start gradle for task discovery")?;
+    let output = output_with_timeout(
+        build_dump_command(project, init.path(), &out),
+        DISCOVERY_TIMEOUT,
+    )?;
 
     if !output.status.success() {
         bail!(
@@ -228,6 +278,22 @@ mod tests {
         assert!(args.contains(&"--quiet".to_string()));
         assert!(args.contains(&"-Dorg.gradle.configureondemand=false".to_string()));
         assert!(args.contains(&"--no-configuration-cache".to_string()));
+    }
+
+    #[test]
+    fn discovery_command_times_out() {
+        let dir = TempDir::new().unwrap();
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry: shim(&dir, "sleep 5"),
+        };
+        let out = dir.path().join("out.json");
+        let command = build_dump_command(&project, Path::new("/tmp/init.gradle"), &out);
+        let started = std::time::Instant::now();
+        let error =
+            output_with_timeout(command, std::time::Duration::from_millis(100)).unwrap_err();
+        assert!(format!("{error:#}").contains("timed out"), "got: {error:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[test]

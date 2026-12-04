@@ -195,14 +195,19 @@ impl App {
                 }
             }
             Action::OpenArgs => {
-                let current = if !self.pending_args.is_empty() {
-                    self.pending_args.join(" ")
+                let args = if !self.pending_args.is_empty() {
+                    &self.pending_args
                 } else {
                     self.last_run
                         .as_ref()
-                        .map(|run| run.extra_args.join(" "))
-                        .unwrap_or_default()
+                        .map(|run| &run.extra_args)
+                        .unwrap_or(&self.pending_args)
                 };
+                let current = args
+                    .iter()
+                    .map(|arg| crate::gradle::runner::shell_quote(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 self.args_input = Some(current);
             }
             Action::ConfirmArgs => {
@@ -235,7 +240,10 @@ impl App {
             Action::Rerun => {
                 if self.is_running() {
                     self.notice = Some("a build is already running".to_string());
-                } else if let Some(spec) = self.last_run.clone() {
+                } else if let Some(mut spec) = self.last_run.clone() {
+                    if !self.pending_args.is_empty() {
+                        spec.extra_args = self.pending_args.clone();
+                    }
                     self.start_run(spec);
                 } else {
                     self.notice = Some("nothing to rerun yet".to_string());
@@ -246,9 +254,14 @@ impl App {
                 self.clamp_selection();
             }
             Action::Refresh => {
-                self.refresh_requested = true;
-                self.state = State::Discovering;
-                self.notice = None;
+                if self.is_running() {
+                    self.notice =
+                        Some("a build is running — cancel it before refreshing".to_string());
+                } else {
+                    self.refresh_requested = true;
+                    self.state = State::Discovering;
+                    self.notice = None;
+                }
             }
             Action::ToggleFocus => {
                 self.focus = match self.focus {
@@ -306,7 +319,9 @@ impl App {
             Ok(output) => {
                 self.tasks = output.list;
                 self.tasks.sorted();
-                self.state = State::Browsing;
+                if !self.is_running() {
+                    self.state = State::Browsing;
+                }
                 self.failure = None;
                 self.selected = 0;
                 self.notice = output.warning;
@@ -329,7 +344,7 @@ impl App {
     pub fn handle_runner_msg(&mut self, msg: RunnerMsg) {
         match msg {
             RunnerMsg::Spawned { command } => self.command = Some(command),
-            RunnerMsg::Log(line) => self.log.push(line.bytes),
+            RunnerMsg::Log(line) => self.log.push_line(line.bytes, line.replace),
             RunnerMsg::Finished(exit) => {
                 self.exit = Some(exit);
                 self.state = State::Browsing;
@@ -480,6 +495,7 @@ mod tests {
         app.handle_runner_msg(RunnerMsg::Log(LogLine {
             stream: LogStream::Stdout,
             bytes: b"hi".to_vec(),
+            replace: false,
         }));
         app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
             code: Some(0),
@@ -500,6 +516,65 @@ mod tests {
         app.apply(Action::RunSelected);
         assert_eq!(app.mode(), InputMode::Normal);
         assert_eq!(app.run.as_ref().unwrap().task_path, ":app:test");
+    }
+
+    #[test]
+    fn refresh_while_running_is_refused() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.apply(Action::Refresh);
+        assert!(matches!(app.state, State::Running));
+        assert!(!app.refresh_requested);
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("build is running")
+        );
+    }
+
+    #[test]
+    fn discovery_result_during_a_run_keeps_running() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(TASKS.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        assert!(matches!(app.state, State::Running));
+    }
+
+    #[test]
+    fn rerun_uses_current_args_when_set() {
+        let mut app = app();
+        app.last_run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
+        app.pending_args = vec!["--offline".into()];
+        app.apply(Action::Rerun);
+        assert_eq!(app.run.as_ref().unwrap().extra_args, vec!["--offline"]);
+    }
+
+    #[test]
+    fn args_prompt_round_trips_quoted_values() {
+        let mut app = app();
+        app.last_run = Some(RunSpec {
+            task_path: ":assemble".into(),
+            extra_args: vec!["-Pmsg=hello world".into()],
+        });
+        app.apply(Action::OpenArgs);
+        assert_eq!(app.args_input.as_deref(), Some("'-Pmsg=hello world'"));
+        app.apply(Action::ConfirmArgs);
+        assert_eq!(app.pending_args, vec!["-Pmsg=hello world"]);
     }
 
     #[test]

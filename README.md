@@ -43,7 +43,7 @@ are cached per project and refreshed when build files change.
 | `PgUp` `PgDn` `g` `G` | jump in the output |
 | `f` | toggle tail-follow on the output |
 | `?` | help overlay |
-| `q` | quit (asks for a second press while a build runs) |
+| `q` | quit (asks for a second press while a build runs; quitting cancels it) |
 | `Ctrl-C` | cancel a running build; quit when idle |
 
 Extra arguments are passed straight to Gradle with no shell in between, so

@@ -1,4 +1,5 @@
 pub mod ansi;
+pub mod help;
 pub mod log;
 pub mod status;
 pub mod tasks;
@@ -13,6 +14,10 @@ use crate::app::App;
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    if app.help {
+        help::draw(frame, area);
+        return;
+    }
     if let crate::app::State::Failed(failure) = &app.state {
         let lines = vec![
             ratatui::text::Line::from(ratatui::text::Span::styled(
@@ -61,6 +66,18 @@ mod tests {
     use crate::ui::test_util::buffer_text;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn help_overlay_lists_keybinds() {
+        let mut app = App::new();
+        app.help = true;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("cancel"), "got:\n{text}");
+        assert!(text.contains("rerun"), "got:\n{text}");
+        assert!(text.contains("refresh"), "got:\n{text}");
+    }
 
     #[test]
     fn failure_state_shows_title_body_and_hint() {

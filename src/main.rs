@@ -86,6 +86,22 @@ fn install_panic_hook() {
     }));
 }
 
+fn shutdown_runner(runner: &Runner, rx: &Receiver<RunnerMsg>, grace: Duration) -> bool {
+    runner.cancel();
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(RunnerMsg::Finished(_)) => return true,
+            Ok(_) => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
 fn spawn_input_thread(tx: Sender<KeyEvent>) {
     thread::spawn(move || {
         loop {
@@ -157,6 +173,7 @@ fn run_tui(start: PathBuf) -> Result<()> {
     spawn_input_thread(input_tx);
 
     let (disc_tx, disc_rx) = channel();
+    app.started = Some(std::time::Instant::now());
     match &project {
         Some(found) => spawn_discovery(found.clone(), cache.clone(), false, disc_tx.clone()),
         None => app.handle_discovery(Err(anyhow::anyhow!(
@@ -178,6 +195,7 @@ fn run_tui(start: PathBuf) -> Result<()> {
                 }
                 match &project {
                     Some(found) => {
+                        app.started = Some(std::time::Instant::now());
                         spawn_discovery(found.clone(), cache.clone(), true, disc_tx.clone())
                     }
                     None => app.handle_discovery(Err(anyhow::anyhow!(
@@ -210,19 +228,25 @@ fn run_tui(start: PathBuf) -> Result<()> {
             }
 
             if let Some(spec) = app.take_pending_run() {
-                match &app.project {
-                    Some(found) => match Runner::spawn(found, &spec, CancelPolicy::default()) {
-                        Ok((spawned, rx)) => {
-                            runner = Some(spawned);
-                            runner_rx = Some(rx);
-                        }
-                        Err(error) => {
-                            app.handle_runner_msg(RunnerMsg::FailedToStart(error.to_string()))
-                        }
-                    },
-                    None => app.handle_runner_msg(RunnerMsg::FailedToStart(
-                        "no gradle project loaded".to_string(),
-                    )),
+                if runner.is_some() {
+                    app.handle_runner_msg(RunnerMsg::FailedToStart(
+                        "a build is already running".to_string(),
+                    ));
+                } else {
+                    match &app.project {
+                        Some(found) => match Runner::spawn(found, &spec, CancelPolicy::default()) {
+                            Ok((spawned, rx)) => {
+                                runner = Some(spawned);
+                                runner_rx = Some(rx);
+                            }
+                            Err(error) => {
+                                app.handle_runner_msg(RunnerMsg::FailedToStart(error.to_string()))
+                            }
+                        },
+                        None => app.handle_runner_msg(RunnerMsg::FailedToStart(
+                            "no gradle project loaded".to_string(),
+                        )),
+                    }
                 }
             }
 
@@ -234,11 +258,14 @@ fn run_tui(start: PathBuf) -> Result<()> {
                     if let Some(action) = map_key(key, mode)
                         && matches!(app.apply(action), Control::Quit)
                     {
+                        if let (Some(active), Some(rx)) = (&runner, &runner_rx) {
+                            let _ = shutdown_runner(active, rx, Duration::from_secs(8));
+                        }
                         break;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if app.is_running() {
+                    if app.is_running() || matches!(app.state, State::Discovering) {
                         app.spinner = app.spinner.wrapping_add(1);
                     }
                 }
@@ -250,4 +277,34 @@ fn run_tui(start: PathBuf) -> Result<()> {
 
     restore_terminal();
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gradle::project::EntryPoint;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    #[test]
+    fn shutdown_cancels_a_running_build() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("gradle");
+        fs::write(&path, "#!/bin/sh\ntrap 'exit 130' INT\nsleep 10\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let project = gradle::project::Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath(path),
+        };
+        let spec = gradle::runner::RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
+        let (runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        assert!(shutdown_runner(&runner, &rx, Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 }

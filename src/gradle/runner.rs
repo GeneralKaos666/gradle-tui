@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -142,34 +142,71 @@ fn signal_group(pid: i32, signal: Signal) {
 }
 
 pub fn read_lines(mut reader: impl Read, stream: LogStream, tx: &Sender<RunnerMsg>) {
-    let mut reader = BufReader::new(&mut reader);
-    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut skip_lf = false;
+
     loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        while buffer.last() == Some(&b'\n') || buffer.last() == Some(&b'\r') {
-            buffer.pop();
-        }
-        if buffer.is_empty() {
-            continue;
-        }
-        if buffer.len() > MAX_LINE_BYTES {
-            buffer.truncate(MAX_LINE_BYTES);
-            buffer.extend_from_slice("… [truncated]".as_bytes());
-        }
-        if tx
-            .send(RunnerMsg::Log(LogLine {
-                stream,
-                bytes: buffer.clone(),
-            }))
-            .is_err()
-        {
-            break;
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        let mut index = 0;
+        while index < read {
+            let byte = chunk[index];
+            if byte == b'\n' || byte == b'\r' {
+                let mut replace = byte == b'\r';
+                if byte == b'\r' {
+                    if index + 1 < read && chunk[index + 1] == b'\n' {
+                        index += 1;
+                        replace = false;
+                    } else if index + 1 == read {
+                        skip_lf = true;
+                    }
+                }
+                if !emit(&mut pending, truncated, replace, stream, tx) {
+                    return;
+                }
+                truncated = false;
+            } else if !(skip_lf && byte == b'\n') {
+                if pending.len() < MAX_LINE_BYTES {
+                    pending.push(byte);
+                } else {
+                    truncated = true;
+                }
+            }
+            if byte != b'\r' {
+                skip_lf = false;
+            }
+            index += 1;
         }
     }
+
+    let _ = emit(&mut pending, truncated, false, stream, tx);
+}
+
+fn emit(
+    pending: &mut Vec<u8>,
+    truncated: bool,
+    replace: bool,
+    stream: LogStream,
+    tx: &Sender<RunnerMsg>,
+) -> bool {
+    if pending.is_empty() && !truncated {
+        return true;
+    }
+    let mut bytes = std::mem::take(pending);
+    if truncated {
+        bytes.extend_from_slice("… [truncated]".as_bytes());
+    }
+    tx.send(RunnerMsg::Log(LogLine {
+        stream,
+        bytes,
+        replace,
+    }))
+    .is_ok()
 }
 
 impl Runner {
@@ -247,18 +284,25 @@ impl Runner {
         let cancelled = Arc::new(AtomicBool::new(false));
         let killed = Arc::new(AtomicBool::new(false));
 
-        let mut readers = Vec::new();
+        let readers_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reader_count = 0usize;
         if let Some(stdout) = child.stdout.take() {
             let tx = tx.clone();
-            readers.push(thread::spawn(move || {
-                read_lines(stdout, LogStream::Stdout, &tx)
-            }));
+            let done = Arc::clone(&readers_done);
+            reader_count += 1;
+            thread::spawn(move || {
+                read_lines(stdout, LogStream::Stdout, &tx);
+                done.fetch_add(1, Ordering::SeqCst);
+            });
         }
         if let Some(stderr) = child.stderr.take() {
             let tx = tx.clone();
-            readers.push(thread::spawn(move || {
-                read_lines(stderr, LogStream::Stderr, &tx)
-            }));
+            let done = Arc::clone(&readers_done);
+            reader_count += 1;
+            thread::spawn(move || {
+                read_lines(stderr, LogStream::Stderr, &tx);
+                done.fetch_add(1, Ordering::SeqCst);
+            });
         }
 
         let wait_tx = tx.clone();
@@ -268,8 +312,11 @@ impl Runner {
         thread::spawn(move || {
             let status = child.wait();
             wait_finished.store(true, Ordering::SeqCst);
-            for reader in readers {
-                let _ = reader.join();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while readers_done.load(Ordering::SeqCst) < reader_count
+                && std::time::Instant::now() < deadline
+            {
+                thread::sleep(std::time::Duration::from_millis(25));
             }
             let exit = match status {
                 Ok(status) => ExitInfo {
@@ -495,6 +542,51 @@ mod run_tests {
         let project = shim(&dir, r"printf 'caf\303'; sleep 0.02; printf '\251\n'");
         let msgs = run(&project);
         assert_eq!(text(&msgs, LogStream::Stdout), vec!["café"]);
+    }
+
+    #[test]
+    fn progress_without_newlines_arrives_live() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, r"printf '10%%\r20%%\r'; sleep 3; echo done");
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
+        let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_millis(700);
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(RunnerMsg::Log(line)) => {
+                    assert_eq!(String::from_utf8_lossy(&line.bytes), "10%");
+                    return;
+                }
+                Ok(_) => continue,
+                Err(error) => panic!("progress did not arrive before EOF: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn finished_arrives_when_a_grandchild_holds_the_pipes() {
+        let dir = TempDir::new().unwrap();
+        let project = shim(&dir, "(sleep 5) & echo done");
+        let spec = RunSpec {
+            task_path: "build".into(),
+            extra_args: vec![],
+        };
+        let (_runner, rx) = Runner::spawn(&project, &spec, CancelPolicy::fast()).unwrap();
+        let started = std::time::Instant::now();
+        for msg in rx {
+            if matches!(msg, RunnerMsg::Finished(_)) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "took {:?}",
+                    started.elapsed()
+                );
+                return;
+            }
+        }
+        panic!("no finished message");
     }
 
     #[test]

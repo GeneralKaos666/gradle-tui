@@ -41,6 +41,7 @@ pub enum LogStream {
 pub struct LogLine {
     pub stream: LogStream,
     pub bytes: Vec<u8>,
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,9 @@ impl TaskList {
         if list.schema != 1 {
             bail!("unsupported task dump schema {} (expected 1)", list.schema);
         }
+        let mut list = list;
+        list.tasks
+            .retain(|task| task.group.as_deref() != Some("gradle-tui"));
         Ok(list)
     }
 
@@ -99,14 +103,23 @@ impl TaskList {
         if query.is_empty() {
             return self.tasks.iter().collect();
         }
-        let query = query.to_lowercase();
-        let mut hits: Vec<(u8, usize, &Task)> = self
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|term| term.to_lowercase())
+            .collect();
+        let mut hits: Vec<(u16, usize, &Task)> = self
             .tasks
             .iter()
             .enumerate()
-            .filter_map(|(index, task)| match_rank(&query, task).map(|rank| (rank, index, task)))
+            .filter_map(|(index, task)| {
+                let mut score = 0u16;
+                for term in &terms {
+                    score += match_rank(term, task)? as u16;
+                }
+                Some((score, index, task))
+            })
             .collect();
-        hits.sort_by_key(|(rank, index, _)| (*rank, *index));
+        hits.sort_by_key(|(score, index, _)| (*score, *index));
         hits.into_iter().map(|(_, _, task)| task).collect()
     }
 }
@@ -226,6 +239,27 @@ mod tests {
             .collect();
         assert_eq!(hits, vec!["assembleDebug"]);
         assert!(list.filter("zzz").is_empty());
+    }
+
+    #[test]
+    fn dump_task_is_filtered_out() {
+        let dump = r#"{"schema":1,"root":"/p","tasks":[
+          {"projectPath":":","name":"gradleTuiDump","path":":gradleTuiDump","group":"gradle-tui","description":"d","internal":false},
+          {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false}]}"#;
+        let list = TaskList::from_json(dump.as_bytes()).unwrap();
+        assert_eq!(list.tasks.len(), 1);
+        assert_eq!(list.tasks[0].name, "assemble");
+    }
+
+    #[test]
+    fn filter_matches_multiple_space_separated_terms() {
+        let list = parsed();
+        let hits: Vec<&str> = list
+            .filter("assemble debug")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(hits, vec!["assembleDebug"]);
     }
 
     #[test]

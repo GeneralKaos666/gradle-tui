@@ -26,15 +26,25 @@ impl LogBuffer {
         }
     }
 
+    #[cfg(test)]
     pub fn push(&mut self, line: Vec<u8>) {
-        for segment in line.split(|byte| *byte == b'\r' || *byte == b'\n') {
-            if segment.is_empty() {
-                continue;
-            }
-            self.lines.push_back(segment.to_vec());
-            while self.lines.len() > self.capacity {
-                self.lines.pop_front();
-            }
+        self.push_line(line, false);
+    }
+
+    pub fn push_line(&mut self, line: Vec<u8>, replace: bool) {
+        let line: Vec<u8> = line
+            .into_iter()
+            .filter(|byte| *byte != b'\r' && *byte != b'\n')
+            .collect();
+        if line.is_empty() {
+            return;
+        }
+        if replace && !self.lines.is_empty() {
+            self.lines.pop_back();
+        }
+        self.lines.push_back(line);
+        while self.lines.len() > self.capacity {
+            self.lines.pop_front();
         }
         if self.follow {
             self.scroll_offset = 0;
@@ -185,14 +195,13 @@ mod tests {
     }
 
     #[test]
-    fn carriage_return_splits_into_separate_lines() {
+    fn carriage_return_replaces_the_current_line() {
         let mut log = LogBuffer::new(10);
-        log.push(b"10%\r20%\r30%".to_vec());
-        assert_eq!(log.len(), 3);
-        assert_eq!(
-            log.visible(3),
-            vec![b"10%".as_slice(), b"20%".as_slice(), b"30%".as_slice()]
-        );
+        log.push_line(b"10%".to_vec(), true);
+        log.push_line(b"20%".to_vec(), true);
+        log.push_line(b"30%".to_vec(), true);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.visible(1), vec![b"30%".as_slice()]);
     }
 
     #[test]

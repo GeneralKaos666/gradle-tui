@@ -83,6 +83,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ];
         if desc_width > 2
+            && inner_width >= 58
             && let Some(description) = &task.description
         {
             let pad = name_width.saturating_sub(task.display_name().len()) + 2;
@@ -210,6 +211,13 @@ mod tests {
         let text = render(&a, 100, 20);
         assert!(text.contains(">"), "got:\n{text}");
         assert_eq!(selected_task(&a).unwrap().name, "assemble");
+    }
+
+    #[test]
+    fn descriptions_are_dropped_below_60_columns() {
+        let text = render(&app(), 40, 20);
+        assert!(!text.contains("Builds debug"), "got:\n{text}");
+        assert!(text.contains("assembleDebug"), "got:\n{text}");
     }
 
     #[test]

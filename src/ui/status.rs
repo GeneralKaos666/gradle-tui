@@ -7,15 +7,30 @@ use crate::app::{App, Focus, State};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
-    match &app.command {
-        Some(command) => spans.push(Span::raw(format!("$ {command}"))),
-        None => spans.push(Span::styled(
-            "no command yet",
-            Style::default().fg(Color::DarkGray),
-        )),
+    if let Some(input) = &app.args_input {
+        spans.push(Span::styled(
+            format!("args> {input}▏"),
+            Style::default().fg(Color::Cyan),
+        ));
+    } else if app.filter_active {
+        spans.push(Span::styled(
+            format!("/{}▏", app.filter),
+            Style::default().fg(Color::Cyan),
+        ));
+    } else {
+        match &app.command {
+            Some(command) => spans.push(Span::raw(format!("$ {command}"))),
+            None => spans.push(Span::styled(
+                "no command yet",
+                Style::default().fg(Color::DarkGray),
+            )),
+        }
     }
 
-    if matches!(app.state, State::Running | State::Cancelling) {
+    if matches!(
+        app.state,
+        State::Running | State::Cancelling | State::Discovering
+    ) {
         const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let elapsed = app
             .started
@@ -64,6 +79,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Yellow),
         ));
     }
+    spans.push(Span::styled(
+        "  / search  enter run  a args  c cancel  r rerun  t toggle  ? help",
+        Style::default().fg(Color::DarkGray),
+    ));
     frame.render_widget(Line::from(spans), area);
 }
 
@@ -124,6 +143,24 @@ mod tests {
     fn tiny_terminal_does_not_panic() {
         let text = render(&app(), 40, 10);
         assert!(!text.is_empty());
+    }
+
+    #[test]
+    fn shows_the_filter_query_while_typing() {
+        let mut a = app();
+        a.filter_active = true;
+        a.filter = "test".to_string();
+        let text = render(&a, 120, 3);
+        assert!(text.contains("/test"), "got:\n{text}");
+        assert!(text.contains("/ search"), "got:\n{text}");
+    }
+
+    #[test]
+    fn shows_the_args_prompt_while_typing() {
+        let mut a = app();
+        a.args_input = Some("--info".to_string());
+        let text = render(&a, 120, 3);
+        assert!(text.contains("args> --info"), "got:\n{text}");
     }
 
     #[test]
