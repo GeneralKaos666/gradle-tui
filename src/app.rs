@@ -221,6 +221,7 @@ impl App {
                 } else if matches!(self.state, State::Failed(_)) {
                     self.notice = Some("no task list — press R to retry".to_string());
                 } else if let Some(path) = self.selected_path() {
+                    self.filter_active = false;
                     self.start_run(RunSpec {
                         task_path: path,
                         extra_args: self.pending_args.clone(),
@@ -455,6 +456,16 @@ mod tests {
         assert!(matches!(app.state, State::Browsing));
         assert_eq!(app.log.len(), 1);
         assert_eq!(app.last_run.as_ref().unwrap().task_path, ":app:test");
+    }
+
+    #[test]
+    fn running_from_filter_returns_to_normal_mode() {
+        let mut app = app();
+        app.apply(Action::OpenFilter);
+        app.apply(Action::FilterChar('t'));
+        app.apply(Action::RunSelected);
+        assert_eq!(app.mode(), InputMode::Normal);
+        assert_eq!(app.run.as_ref().unwrap().task_path, ":app:test");
     }
 
     #[test]

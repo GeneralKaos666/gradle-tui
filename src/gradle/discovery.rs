@@ -31,7 +31,10 @@ pub fn dump_args(init: &Path, out: &Path) -> Vec<String> {
 pub fn build_dump_command(project: &Project, init: &Path, out: &Path) -> Command {
     let (program, prefix) = project.entry.program();
     let mut command = Command::new(program);
-    command.args(prefix).args(dump_args(init, out));
+    command
+        .current_dir(&project.root)
+        .args(prefix)
+        .args(dump_args(init, out));
     command
 }
 
@@ -161,6 +164,7 @@ fn project_path_of(path: &str) -> String {
 pub fn run_fallback(project: &Project) -> anyhow::Result<TaskList> {
     let (program, prefix) = project.entry.program();
     let output = Command::new(program)
+        .current_dir(&project.root)
         .args(prefix)
         .args(["tasks", "--all", "--console=plain", "--no-configuration-cache"])
         .output()
@@ -220,6 +224,17 @@ mod tests {
         assert!(args.contains(&"--quiet".to_string()));
         assert!(args.contains(&"-Dorg.gradle.configureondemand=false".to_string()));
         assert!(args.contains(&"--no-configuration-cache".to_string()));
+    }
+
+    #[test]
+    fn dump_command_runs_in_the_project_root() {
+        let dir = TempDir::new().unwrap();
+        let project = Project {
+            root: dir.path().to_path_buf(),
+            entry: EntryPoint::OnPath(dir.path().join("gradle")),
+        };
+        let command = build_dump_command(&project, Path::new("/tmp/init.gradle"), Path::new("/tmp/out.json"));
+        assert_eq!(command.get_current_dir(), Some(dir.path()));
     }
 
     #[test]
@@ -299,5 +314,26 @@ EOF"#,
     fn noise_lines_are_ignored() {
         let text = "> Task :tasks\n\nSome welcome banner\n";
         assert!(parse_tasks_text(text).tasks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use crate::gradle::project::find_project;
+
+    #[test]
+    #[ignore]
+    fn dumps_a_real_project() {
+        let dir = std::env::var("GRADLE_TUI_SMOKE_DIR").expect("set GRADLE_TUI_SMOKE_DIR");
+        let project = find_project(
+            std::path::Path::new(&dir),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let list = run_dump(&project).unwrap();
+        eprintln!("tasks={} in {:?}", list.tasks.len(), started.elapsed());
+        assert!(!list.tasks.is_empty());
     }
 }

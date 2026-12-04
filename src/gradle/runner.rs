@@ -126,8 +126,11 @@ pub fn render_command(entry: &EntryPoint, spec: &RunSpec) -> String {
 pub fn build_command(project: &Project, spec: &RunSpec) -> Command {
     let (program, prefix) = project.entry.program();
     let mut command = Command::new(program);
-    command.args(prefix).arg(&spec.task_path);
-    command.args(&spec.extra_args);
+    command
+        .current_dir(&project.root)
+        .args(prefix)
+        .arg(&spec.task_path)
+        .args(&spec.extra_args);
     command
 }
 
@@ -397,6 +400,16 @@ mod run_tests {
         assert_eq!(text(&msgs, LogStream::Stderr), vec!["oops"]);
         let finished = msgs.iter().find_map(|m| match m { RunnerMsg::Finished(e) => Some(*e), _ => None }).unwrap();
         assert_eq!(finished, ExitInfo { code: Some(7), signal: None, cancelled: false, killed: false });
+    }
+
+    #[test]
+    fn build_command_runs_in_the_project_root() {
+        let project = Project {
+            root: std::path::PathBuf::from("/tmp/proj"),
+            entry: EntryPoint::Wrapper(std::path::PathBuf::from("/tmp/proj/gradlew")),
+        };
+        let spec = RunSpec { task_path: "build".into(), extra_args: vec![] };
+        assert_eq!(build_command(&project, &spec).get_current_dir(), Some(std::path::Path::new("/tmp/proj")));
     }
 
     #[test]

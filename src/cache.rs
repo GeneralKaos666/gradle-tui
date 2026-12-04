@@ -203,3 +203,25 @@ mod tests {
         assert!(cache.load(&root, &entry(&root)).is_none());
     }
 }
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use crate::gradle::project::find_project;
+
+    #[test]
+    #[ignore]
+    fn loads_a_real_project_cache() {
+        let dir = std::env::var("GRADLE_TUI_SMOKE_DIR").expect("set GRADLE_TUI_SMOKE_DIR");
+        let project = find_project(
+            std::path::Path::new(&dir),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .unwrap();
+        let cache = Cache::user();
+        eprintln!("path={} exists={}", cache.path(&project.root).display(), cache.path(&project.root).exists());
+        eprintln!("entry={}", project.entry.label());
+        eprintln!("fingerprint={:?}", fingerprint(&project.root));
+        eprintln!("loaded={:?}", cache.load(&project.root, &project.entry).map(|list| list.tasks.len()));
+    }
+}

@@ -101,7 +101,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if tasks.is_empty() {
         rows.push(Line::from(Span::styled(
             if app.filter.is_empty() {
-                "no tasks found"
+                match app.state {
+                    crate::app::State::Discovering => "loading tasks…",
+                    _ => "no tasks found",
+                }
             } else {
                 "no matching tasks"
             },
@@ -168,6 +171,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| super::draw(f, f.area(), app)).unwrap();
         buffer_text(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn shows_loading_while_discovering() {
+        let mut a = app();
+        a.tasks = crate::model::TaskList::default();
+        a.state = crate::app::State::Discovering;
+        let text = render(&a, 100, 20);
+        assert!(text.contains("loading tasks"), "got:\n{text}");
     }
 
     #[test]

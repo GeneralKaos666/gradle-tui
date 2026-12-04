@@ -99,20 +99,33 @@ impl TaskList {
         if query.is_empty() {
             return self.tasks.iter().collect();
         }
-        self.tasks
+        let query = query.to_lowercase();
+        let mut hits: Vec<(u8, usize, &Task)> = self
+            .tasks
             .iter()
-            .filter(|t| fuzzy_match(query, t))
-            .collect()
+            .enumerate()
+            .filter_map(|(index, task)| match_rank(&query, task).map(|rank| (rank, index, task)))
+            .collect();
+        hits.sort_by_key(|(rank, index, _)| (*rank, *index));
+        hits.into_iter().map(|(_, _, task)| task).collect()
     }
 }
 
-fn fuzzy_match(query: &str, task: &Task) -> bool {
+fn match_rank(query: &str, task: &Task) -> Option<u8> {
     let fields = [
-        task.name.as_str(),
-        task.path.as_str(),
-        task.description.as_deref().unwrap_or(""),
+        task.name.to_lowercase(),
+        task.path.to_lowercase(),
+        task.description.as_deref().unwrap_or("").to_lowercase(),
     ];
-    fields.iter().any(|field| is_subsequence(&query.to_lowercase(), &field.to_lowercase()))
+    for (rank, field) in fields.iter().enumerate() {
+        if field.contains(query) {
+            return Some(rank as u8);
+        }
+    }
+    fields
+        .iter()
+        .position(|field| is_subsequence(query, field))
+        .map(|rank| 3 + rank as u8)
 }
 
 fn is_subsequence(query: &str, haystack: &str) -> bool {
@@ -201,6 +214,17 @@ mod tests {
         let hits: Vec<&str> = list.filter("adbg").iter().map(|t| t.name.as_str()).collect();
         assert_eq!(hits, vec!["assembleDebug"]);
         assert!(list.filter("zzz").is_empty());
+    }
+
+    #[test]
+    fn filter_prefers_name_and_path_over_description() {
+        let dump = r#"{"schema":1,"root":"/p","tasks":[
+          {"projectPath":":","name":"help","path":":help","group":"help","description":null,"internal":false},
+          {"projectPath":":app","name":"bootstrap","path":":app:bootstrap","group":"app","description":"prints :help text","internal":false}]}"#;
+        let mut list = TaskList::from_json(dump.as_bytes()).unwrap();
+        list.sorted();
+        let hits: Vec<&str> = list.filter(":help").iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(hits, vec!["help", "bootstrap"]);
     }
 
     #[test]

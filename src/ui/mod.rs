@@ -13,6 +13,28 @@ use crate::app::App;
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    if let crate::app::State::Failed(failure) = &app.state {
+        let lines = vec![
+            ratatui::text::Line::from(ratatui::text::Span::styled(
+                failure.title.clone(),
+                ratatui::style::Style::default()
+                    .fg(ratatui::style::Color::Red)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            )),
+            ratatui::text::Line::from(""),
+            ratatui::text::Line::from(failure.body.clone()),
+            ratatui::text::Line::from(""),
+            ratatui::text::Line::from(ratatui::text::Span::styled(
+                failure.hint.clone(),
+                ratatui::style::Style::default().fg(ratatui::style::Color::Yellow),
+            )),
+        ];
+        let paragraph = ratatui::widgets::Paragraph::new(lines)
+            .block(ratatui::widgets::Block::bordered().title(" Error "))
+            .wrap(ratatui::widgets::Wrap { trim: false });
+        frame.render_widget(paragraph, area);
+        return;
+    }
     let compact = area.height < 12;
     let chunks = if compact {
         Layout::vertical([Constraint::Percentage(50), Constraint::Min(3)]).split(area)
@@ -29,5 +51,30 @@ pub fn draw(frame: &mut Frame, app: &App) {
     log::draw(frame, chunks[1], app);
     if !compact {
         status::draw(frame, chunks[2], app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Failure;
+    use crate::ui::test_util::buffer_text;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn failure_state_shows_title_body_and_hint() {
+        let mut app = App::new();
+        app.state = crate::app::State::Failed(Failure {
+            title: "task discovery failed".to_string(),
+            body: "gradle exploded".to_string(),
+            hint: "press R to retry".to_string(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("task discovery failed"), "got:\n{text}");
+        assert!(text.contains("gradle exploded"), "got:\n{text}");
+        assert!(text.contains("press R to retry"), "got:\n{text}");
     }
 }
