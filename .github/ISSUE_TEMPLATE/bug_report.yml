@@ -1,0 +1,75 @@
+name: Bug report
+description: Report something that does not work as expected
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please search existing issues first, and report
+        security problems privately as described in SECURITY.md.
+
+  - type: input
+    id: version
+    attributes:
+      label: gradle-tui version
+      description: Output of `gradle-tui --version`.
+      placeholder: gradle-tui 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system, architecture, terminal, and Rust version.
+      placeholder: Android aarch64, Termux, Rust 1.100.1
+    validations:
+      required: true
+
+  - type: input
+    id: gradle
+    attributes:
+      label: Gradle and JDK versions
+      description: Output of `./gradlew --version` or `gradle --version`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that triggers the problem.
+      placeholder: |
+        1. Run `gradle-tui` in ...
+        2. Filter for ...
+        3. Press ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: |
+        Include the exact command shown in the status bar and any terminal
+        output. Do not paste secrets from your build.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues before opening this report.
+          required: true
+        - label: This is not a security report (see SECURITY.md).
+          required: true

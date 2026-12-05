@@ -87,6 +87,13 @@ cargo test --bins -- --ignored --nocapture
 GRADLE_TUI_SMOKE_DIR=~/path/to/project cargo test --bins -- --ignored --nocapture
 ```
 
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for
+setup, checks, and commit style. This project follows the
+[Contributor Covenant](CODE_OF_CONDUCT.md). Report security problems privately
+as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
