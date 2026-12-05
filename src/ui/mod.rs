@@ -78,27 +78,29 @@ mod tests {
         )
         .unwrap();
         app.tasks.sorted();
-        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 16)).unwrap();
         terminal.draw(|f| draw(f, &app)).unwrap();
         let actual = buffer_text(terminal.backend().buffer())
             .lines()
             .map(str::trim_end)
             .collect::<Vec<_>>()
             .join("\n");
-        let expected = "┌ Tasks ───────────────────────────────────────────────────┐
-│build                                                     │
-│> assemble                       Builds                   │
-│verification                                              │
-│2 of 2 tasks                                              │
-└──────────────────────────────────────────────────────────┘
-┌ Output — follow on ──────────────────────────────────────┐
-│$ ./gradlew assemble                                      │
-│press enter to run this task                              │
-│                                                          │
-│                                                          │
-│                                                          │
-└──────────────────────────────────────────────────────────┘
-$ ./gradlew assemble  / search  enter run  a args  c cancel";
+        let expected = "┌ Tasks ───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│build                                                                                                                 │
+│> assemble                                  Builds                                                                    │
+│verification                                                                                                          │
+│  :app:test                                 Tests                                                                     │
+│2 of 2 tasks                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Output — follow on ──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│$ ./gradlew assemble                                                                                                  │
+│press enter to run this task                                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+$ ./gradlew assemble  focus: tasks  / search  enter run  a args  c cancel  r rerun  t toggle  ? help";
         assert_eq!(actual, expected);
     }
 

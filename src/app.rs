@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::time::Instant;
 
 use crate::gradle::discovery::DiscoveryOutput;
@@ -32,6 +33,13 @@ pub enum Focus {
     Log,
 }
 
+struct FilterCache {
+    query: String,
+    show_internal: bool,
+    tasks_len: usize,
+    indices: Vec<usize>,
+}
+
 pub struct App {
     pub state: State,
     pub project: Option<Project>,
@@ -56,6 +64,7 @@ pub struct App {
     pub notice: Option<String>,
     pub quit_armed_at: Option<Instant>,
     pub refresh_requested: bool,
+    filter_cache: RefCell<Option<FilterCache>>,
 }
 
 impl App {
@@ -84,10 +93,14 @@ impl App {
             notice: None,
             quit_armed_at: None,
             refresh_requested: false,
+            filter_cache: RefCell::new(None),
         }
     }
 
-    pub fn on_resize(&mut self) {
+    pub fn on_resize(&mut self, width: u16, height: u16) {
+        if width == 0 || height == 0 {
+            return;
+        }
         self.clamp_selection();
     }
 
@@ -105,11 +118,42 @@ impl App {
     }
 
     pub fn filtered(&self) -> Vec<&Task> {
-        self.tasks
-            .filter(&self.filter)
-            .into_iter()
-            .filter(|task| self.show_internal || !task.internal)
-            .collect()
+        let mut cache = self.filter_cache.borrow_mut();
+        let fresh = matches!(
+            cache.as_ref(),
+            Some(cached)
+                if cached.query == self.filter
+                    && cached.show_internal == self.show_internal
+                    && cached.tasks_len == self.tasks.tasks.len()
+        );
+        if !fresh {
+            let indices = self
+                .tasks
+                .filter_indices(&self.filter)
+                .into_iter()
+                .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
+                .collect();
+            *cache = Some(FilterCache {
+                query: self.filter.clone(),
+                show_internal: self.show_internal,
+                tasks_len: self.tasks.tasks.len(),
+                indices,
+            });
+        }
+        cache
+            .as_ref()
+            .map(|cached| {
+                cached
+                    .indices
+                    .iter()
+                    .map(|index| &self.tasks.tasks[*index])
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn invalidate_filter(&self) {
+        *self.filter_cache.borrow_mut() = None;
     }
 
     pub fn mode(&self) -> InputMode {
@@ -137,6 +181,16 @@ impl App {
         self.filtered()
             .get(self.selected)
             .map(|task| task.path.clone())
+    }
+
+    fn run_refusal(&self) -> Option<&'static str> {
+        match self.state {
+            State::Browsing => None,
+            State::Running | State::Cancelling => Some("a build is already running"),
+            State::Discovering => Some("still discovering tasks — try again in a moment"),
+            State::Failed(_) => Some("no task list — press R to retry"),
+            State::Booting => Some("still starting up"),
+        }
     }
 
     fn start_run(&mut self, spec: RunSpec) {
@@ -240,10 +294,8 @@ impl App {
                 }
             }
             Action::RunSelected => {
-                if self.is_running() {
-                    self.notice = Some("a build is already running".to_string());
-                } else if matches!(self.state, State::Failed(_)) {
-                    self.notice = Some("no task list — press R to retry".to_string());
+                if let Some(refusal) = self.run_refusal() {
+                    self.notice = Some(refusal.to_string());
                 } else if let Some(path) = self.selected_path() {
                     self.filter_active = false;
                     self.start_run(RunSpec {
@@ -255,8 +307,8 @@ impl App {
                 }
             }
             Action::Rerun => {
-                if self.is_running() {
-                    self.notice = Some("a build is already running".to_string());
+                if let Some(refusal) = self.run_refusal() {
+                    self.notice = Some(refusal.to_string());
                 } else if let Some(mut spec) = self.last_run.clone() {
                     if !self.pending_args.is_empty() {
                         spec.extra_args = self.pending_args.clone();
@@ -274,6 +326,8 @@ impl App {
                 if self.is_running() {
                     self.notice =
                         Some("a build is running — cancel it before refreshing".to_string());
+                } else if matches!(self.state, State::Discovering) {
+                    self.notice = Some("task discovery is already running".to_string());
                 } else {
                     self.refresh_requested = true;
                     self.state = State::Discovering;
@@ -340,6 +394,7 @@ impl App {
                     .map(|task| task.path.clone());
                 self.tasks = output.list;
                 self.tasks.sorted();
+                self.invalidate_filter();
                 if !self.is_running() {
                     self.state = State::Browsing;
                 }
@@ -353,6 +408,11 @@ impl App {
                 let text = format!("{error:#}");
                 let lines: Vec<&str> = text.lines().collect();
                 let start = lines.len().saturating_sub(20);
+                if self.is_running() {
+                    self.notice =
+                        Some("task discovery failed — the running build is unaffected".to_string());
+                    return;
+                }
                 let failure = Failure {
                     title: "task discovery failed".to_string(),
                     body: lines[start..].join("\n"),
@@ -475,6 +535,87 @@ mod tests {
     }
 
     #[test]
+    fn enter_while_discovering_is_refused() {
+        let mut app = app();
+        app.state = State::Discovering;
+        app.apply(Action::RunSelected);
+        assert!(matches!(app.state, State::Discovering));
+        assert!(app.run.is_none());
+        assert!(
+            app.notice.as_deref().unwrap_or("").contains("discovering"),
+            "notice: {:?}",
+            app.notice
+        );
+    }
+
+    #[test]
+    fn rerun_while_discovering_is_refused() {
+        let mut app = app();
+        app.state = State::Discovering;
+        app.last_run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.apply(Action::Rerun);
+        assert!(matches!(app.state, State::Discovering));
+        assert!(app.run.is_none());
+        assert!(
+            app.notice.as_deref().unwrap_or("").contains("discovering"),
+            "notice: {:?}",
+            app.notice
+        );
+    }
+
+    #[test]
+    fn discovery_failure_during_a_run_keeps_running() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_discovery(Err(anyhow::anyhow!("gradle exploded")));
+        assert!(matches!(app.state, State::Running));
+        assert!(app.failure.is_none());
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("discovery failed"),
+            "notice: {:?}",
+            app.notice
+        );
+    }
+
+    #[test]
+    fn refresh_while_discovering_is_refused() {
+        let mut app = app();
+        app.state = State::Discovering;
+        app.apply(Action::Refresh);
+        assert!(!app.refresh_requested);
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("already running")
+        );
+    }
+
+    #[test]
+    fn replacing_tasks_with_the_same_length_invalidates_the_filter() {
+        let mut app = app();
+        assert_eq!(app.filtered()[0].name, "assemble");
+        let replacement = r#"{"schema":1,"root":"/p","tasks":[
+          {"projectPath":":","name":"clean","path":":clean","group":"build","description":"C","internal":false},
+          {"projectPath":":app","name":"test","path":":app:test","group":"verification","description":"T","internal":false}]}"#;
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(replacement.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        assert_eq!(app.filtered()[0].name, "clean");
+    }
+
+    #[test]
     fn interrupt_while_running_cancels_instead_of_quitting() {
         let mut app = app();
         app.state = State::Running;
@@ -592,8 +733,16 @@ mod tests {
     fn resize_clamps_the_selection() {
         let mut app = app();
         app.selected = 99;
-        app.on_resize();
+        app.on_resize(80, 24);
         assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn zero_sized_resize_is_ignored() {
+        let mut app = app();
+        app.selected = 99;
+        app.on_resize(0, 0);
+        assert_eq!(app.selected, 99);
     }
 
     #[test]

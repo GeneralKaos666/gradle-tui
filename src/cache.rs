@@ -54,6 +54,7 @@ impl Cache {
         self.base.join(format!("tasks-{hex}.json"))
     }
 
+    #[cfg(test)]
     pub fn load(&self, root: &Path, entry: &EntryPoint) -> Option<TaskList> {
         self.load_with_warning(root, entry).map(|(list, _)| list)
     }

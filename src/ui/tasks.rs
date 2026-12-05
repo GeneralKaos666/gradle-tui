@@ -9,10 +9,6 @@ use crate::app::App;
 use crate::model::Task;
 use crate::ui::theme;
 
-pub fn visible_tasks(app: &App) -> Vec<&Task> {
-    app.filtered()
-}
-
 pub struct TaskRow<'a> {
     pub label: Option<String>,
     pub task: Option<&'a Task>,
@@ -26,10 +22,10 @@ pub fn visible_rows<'a>(
 ) -> (Vec<TaskRow<'a>>, usize) {
     let mut total = 0usize;
     let mut selected_row = 0usize;
-    let mut last: Option<String> = None;
+    let mut last: Option<&str> = None;
     for (index, task) in tasks.iter().enumerate() {
         let label = task.group_label();
-        if last.as_deref() != Some(label.as_str()) {
+        if last != Some(label) {
             total += 1;
             last = Some(label);
         }
@@ -50,10 +46,10 @@ pub fn visible_rows<'a>(
     last = None;
     for (index, task) in tasks.iter().enumerate() {
         let label = task.group_label();
-        if last.as_deref() != Some(label.as_str()) {
+        if last != Some(label) {
             if row >= start && rows.len() < height {
                 rows.push(TaskRow {
-                    label: Some(label.clone()),
+                    label: Some(label.to_string()),
                     task: None,
                     selected: false,
                 });
@@ -74,11 +70,6 @@ pub fn visible_rows<'a>(
         }
     }
     (rows, total)
-}
-
-#[cfg(test)]
-pub fn selected_task(app: &App) -> Option<&Task> {
-    visible_tasks(app).get(app.selected).copied()
 }
 
 fn truncate(text: &str, width: usize) -> String {
@@ -111,7 +102,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let tasks = visible_tasks(app);
+    let tasks = app.filtered();
     let inner_width = inner.width as usize;
     let content_height = inner.height.saturating_sub(1) as usize;
     let name_width = (inner_width / 2).clamp(4, 40);
@@ -126,10 +117,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         }
         let Some(task) = row.task else { continue };
         let marker = if row.selected { "> " } else { "  " };
+        let display_name = task.display_name();
         let mut spans = vec![
             Span::raw(marker),
             Span::styled(
-                truncate(&task.display_name(), name_width),
+                truncate(&display_name, name_width),
                 Style::default().add_modifier(if row.selected {
                     Modifier::BOLD
                 } else {
@@ -141,7 +133,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             && inner_width >= 58
             && let Some(description) = &task.description
         {
-            let pad = name_width.saturating_sub(task.display_name().len()) + 2;
+            let pad = name_width.saturating_sub(display_name.len()) + 2;
             spans.push(Span::raw(" ".repeat(pad)));
             spans.push(Span::styled(
                 truncate(description, desc_width),
@@ -156,17 +148,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     if tasks.is_empty() {
-        rows.push(Line::from(Span::styled(
-            if app.filter.is_empty() {
-                match app.state {
-                    crate::app::State::Discovering => "loading tasks…",
-                    _ => "no tasks found",
-                }
-            } else {
-                "no matching tasks"
-            },
-            theme::muted(),
-        )));
+        let message = if app.filter.is_empty() {
+            match app.state {
+                crate::app::State::Discovering => "loading tasks…",
+                _ => "no tasks found — press R to refresh",
+            }
+        } else {
+            "no matching tasks — Esc clears the filter"
+        };
+        rows.push(Line::from(Span::styled(message, theme::muted())));
     }
 
     frame.render_widget(Paragraph::new(rows), inner);
@@ -250,6 +240,20 @@ mod tests {
     }
 
     #[test]
+    fn empty_states_suggest_an_action() {
+        let mut a = app();
+        a.tasks = crate::model::TaskList::default();
+        a.state = crate::app::State::Browsing;
+        let text = render(&a, 100, 20);
+        assert!(text.contains("press R to refresh"), "got:\n{text}");
+
+        let mut a = app();
+        a.filter = "zzz".to_string();
+        let text = render(&a, 100, 20);
+        assert!(text.contains("Esc clears the filter"), "got:\n{text}");
+    }
+
+    #[test]
     fn renders_group_headers_and_tasks() {
         let text = render(&app(), 100, 20);
         assert!(text.contains("build"), "got:\n{text}");
@@ -279,7 +283,21 @@ mod tests {
         a.selected = 1;
         let text = render(&a, 100, 20);
         assert!(text.contains(">"), "got:\n{text}");
-        assert_eq!(selected_task(&a).unwrap().name, "assemble");
+        assert_eq!(a.filtered()[a.selected].name, "assemble");
+    }
+
+    #[test]
+    fn selected_row_is_reversed_not_color_dependent() {
+        let mut a = app();
+        a.selected = 0;
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|f| super::draw(f, f.area(), &a)).unwrap();
+        let cell = &terminal.backend().buffer()[(1, 2)];
+        assert!(
+            cell.modifier.contains(Modifier::REVERSED),
+            "modifier: {:?}",
+            cell.modifier
+        );
     }
 
     #[test]

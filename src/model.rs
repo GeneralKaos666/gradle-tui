@@ -14,11 +14,11 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn group_label(&self) -> String {
+    pub fn group_label(&self) -> &str {
         match (&self.group, self.internal) {
-            (Some(group), _) => group.clone(),
-            (None, true) => "internal".to_string(),
-            (None, false) => "other".to_string(),
+            (Some(group), _) => group.as_str(),
+            (None, true) => "internal",
+            (None, false) => "other",
         }
     }
 
@@ -86,28 +86,28 @@ impl TaskList {
         });
     }
 
-    #[allow(dead_code)] // exercised by tests; kept as the grouping API
+    #[cfg(test)]
     pub fn groups(&self) -> Vec<(String, Vec<&Task>)> {
         let mut groups: Vec<(String, Vec<&Task>)> = Vec::new();
         for task in &self.tasks {
             let label = task.group_label();
             match groups.last_mut() {
-                Some((current, tasks)) if *current == label => tasks.push(task),
-                _ => groups.push((label, vec![task])),
+                Some((current, tasks)) if current == label => tasks.push(task),
+                _ => groups.push((label.to_string(), vec![task])),
             }
         }
         groups
     }
 
-    pub fn filter(&self, query: &str) -> Vec<&Task> {
+    pub fn filter_indices(&self, query: &str) -> Vec<usize> {
         if query.is_empty() {
-            return self.tasks.iter().collect();
+            return (0..self.tasks.len()).collect();
         }
         let terms: Vec<String> = query
             .split_whitespace()
             .map(|term| term.to_lowercase())
             .collect();
-        let mut hits: Vec<(u16, usize, &Task)> = self
+        let mut hits: Vec<(u16, usize)> = self
             .tasks
             .iter()
             .enumerate()
@@ -116,11 +116,19 @@ impl TaskList {
                 for term in &terms {
                     score += match_rank(term, task)? as u16;
                 }
-                Some((score, index, task))
+                Some((score, index))
             })
             .collect();
-        hits.sort_by_key(|(score, index, _)| (*score, *index));
-        hits.into_iter().map(|(_, _, task)| task).collect()
+        hits.sort_by_key(|(score, index)| (*score, *index));
+        hits.into_iter().map(|(_, index)| index).collect()
+    }
+
+    #[cfg(test)]
+    pub fn filter(&self, query: &str) -> Vec<&Task> {
+        self.filter_indices(query)
+            .into_iter()
+            .map(|index| &self.tasks[index])
+            .collect()
     }
 }
 
@@ -227,6 +235,21 @@ mod tests {
         let list = parsed();
         let labels: Vec<String> = list.groups().iter().map(|(g, _)| g.clone()).collect();
         assert_eq!(labels, vec!["build", "other", "internal"]);
+    }
+
+    #[test]
+    fn group_label_prefers_group_then_internal_then_other() {
+        let list = parsed();
+        let label = |name: &str| {
+            list.tasks
+                .iter()
+                .find(|task| task.name == name)
+                .unwrap()
+                .group_label()
+        };
+        assert_eq!(label("assemble"), "build");
+        assert_eq!(label("notes"), "other");
+        assert_eq!(label("help"), "internal");
     }
 
     #[test]

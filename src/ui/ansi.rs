@@ -12,6 +12,17 @@ const COLORS: [Color; 8] = [
     Color::Gray,
 ];
 
+const BRIGHT: [Color; 8] = [
+    Color::DarkGray,
+    Color::LightRed,
+    Color::LightGreen,
+    Color::LightYellow,
+    Color::LightBlue,
+    Color::LightMagenta,
+    Color::LightCyan,
+    Color::White,
+];
+
 fn flush(spans: &mut Vec<Span<'static>>, current: &mut String, style: Style) {
     if !current.is_empty() {
         spans.push(Span::styled(std::mem::take(current), style));
@@ -21,7 +32,7 @@ fn flush(spans: &mut Vec<Span<'static>>, current: &mut String, style: Style) {
 fn color_256(index: u8) -> Color {
     match index {
         0..=7 => COLORS[index as usize],
-        8..=15 => COLORS[(index - 8) as usize],
+        8..=15 => BRIGHT[(index - 8) as usize],
         16..=231 => {
             let value = index - 16;
             let r = value / 36;
@@ -39,6 +50,10 @@ fn color_256(index: u8) -> Color {
 }
 
 fn apply_sgr(style: &mut Style, params: &str) {
+    if params.is_empty() {
+        *style = Style::default();
+        return;
+    }
     let numbers: Vec<u16> = params
         .split(';')
         .filter(|part| !part.is_empty())
@@ -60,8 +75,8 @@ fn apply_sgr(style: &mut Style, params: &str) {
             39 => style.fg = None,
             40..=47 => style.bg = Some(COLORS[(number - 40) as usize]),
             49 => style.bg = None,
-            90..=97 => style.fg = Some(COLORS[(number - 90) as usize]),
-            100..=107 => style.bg = Some(COLORS[(number - 100) as usize]),
+            90..=97 => style.fg = Some(BRIGHT[(number - 90) as usize]),
+            100..=107 => style.bg = Some(BRIGHT[(number - 100) as usize]),
             38 | 48 => {
                 let is_fg = number == 38;
                 let mut consumed = 1;
@@ -186,5 +201,27 @@ mod tests {
         let spans = parse(b"a\xffb");
         let text = text(&spans);
         assert!(text.contains('a') && text.contains('b'), "got {text:?}");
+    }
+
+    #[test]
+    fn empty_sgr_resets_the_style() {
+        let spans = parse(b"\x1b[31mred\x1b[m plain");
+        assert_eq!(text(&spans), "red plain");
+        assert_eq!(spans[0].style.fg, Some(Color::Red));
+        assert_eq!(spans[1].style, Style::default());
+    }
+
+    #[test]
+    fn bright_sgr_uses_the_bright_palette() {
+        let spans = parse(b"\x1b[91mhi\x1b[104m!");
+        assert_eq!(spans[0].style.fg, Some(Color::LightRed));
+        assert_eq!(spans[1].style.bg, Some(Color::LightBlue));
+    }
+
+    #[test]
+    fn indexed_bright_colors_use_the_bright_palette() {
+        assert_eq!(color_256(8), Color::DarkGray);
+        assert_eq!(color_256(9), Color::LightRed);
+        assert_eq!(color_256(15), Color::White);
     }
 }

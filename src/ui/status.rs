@@ -71,12 +71,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    if matches!(app.focus, Focus::Log) {
-        spans.push(Span::styled(
-            "  focus: log",
-            Style::default().fg(theme::ACCENT),
-        ));
-    }
+    let focus = match app.focus {
+        Focus::Tasks => "tasks",
+        Focus::Log => "log",
+    };
+    spans.push(Span::styled(
+        format!("  focus: {focus}"),
+        Style::default().fg(theme::ACCENT),
+    ));
 
     if let Some(notice) = &app.notice {
         spans.push(Span::styled(
@@ -169,10 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn focus_is_visible() {
+    fn focus_is_always_visible() {
+        let text = render(&app(), 120, 3);
+        assert!(text.contains("focus: tasks"), "got:\n{text}");
         let mut a = app();
         a.focus = Focus::Log;
-        let text = render(&a, 80, 3);
-        assert!(text.contains("log"), "got:\n{text}");
+        let text = render(&a, 120, 3);
+        assert!(text.contains("focus: log"), "got:\n{text}");
     }
 }

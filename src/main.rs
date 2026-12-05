@@ -127,18 +127,29 @@ fn shutdown_runner(runner: &Runner, rx: &Receiver<RunnerMsg>, grace: Duration) -
     }
 }
 
+#[derive(Debug)]
 enum AppEvent {
     Key(KeyEvent),
-    Resize,
+    Resize(u16, u16),
+}
+
+fn translate_event(event: Event) -> Option<AppEvent> {
+    match event {
+        Event::Key(key) => Some(AppEvent::Key(key)),
+        Event::Resize(cols, rows) => Some(AppEvent::Resize(cols, rows)),
+        _ => None,
+    }
 }
 
 struct TerminalGuard {
-    restore: fn(),
+    restore: Box<dyn FnMut()>,
 }
 
 impl TerminalGuard {
-    fn new(restore: fn()) -> TerminalGuard {
-        TerminalGuard { restore }
+    fn new(restore: impl FnMut() + 'static) -> TerminalGuard {
+        TerminalGuard {
+            restore: Box::new(restore),
+        }
     }
 }
 
@@ -153,17 +164,13 @@ fn spawn_input_thread(tx: Sender<AppEvent>) {
         loop {
             match event::poll(Duration::from_millis(100)) {
                 Ok(true) => match event::read() {
-                    Ok(Event::Key(key)) => {
-                        if tx.send(AppEvent::Key(key)).is_err() {
+                    Ok(event) => {
+                        if let Some(event) = translate_event(event)
+                            && tx.send(event).is_err()
+                        {
                             break;
                         }
                     }
-                    Ok(Event::Resize(_, _)) => {
-                        if tx.send(AppEvent::Resize).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
                     Err(_) => break,
                 },
                 Ok(false) => {}
@@ -180,11 +187,10 @@ fn spawn_discovery(
     tx: Sender<anyhow::Result<DiscoveryOutput>>,
 ) {
     thread::spawn(move || {
-        if !force && let Some(list) = cache.load(&project.root, &project.entry) {
-            let _ = tx.send(Ok(DiscoveryOutput {
-                list,
-                warning: None,
-            }));
+        if !force
+            && let Some((list, warning)) = cache.load_with_warning(&project.root, &project.entry)
+        {
+            let _ = tx.send(Ok(DiscoveryOutput { list, warning }));
             return;
         }
         let result = discover(&project);
@@ -317,7 +323,7 @@ fn run_tui(start: PathBuf) -> Result<()> {
             terminal.draw(|frame| ui::draw(frame, &app))?;
 
             match input_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(AppEvent::Resize) => app.on_resize(),
+                Ok(AppEvent::Resize(width, height)) => app.on_resize(width, height),
                 Ok(AppEvent::Key(key)) => {
                     let mode = app.mode();
                     if let Some(action) = map_key(key, mode)
@@ -346,26 +352,57 @@ fn run_tui(start: PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static RESTORES: AtomicUsize = AtomicUsize::new(0);
-
-    fn marker() {
-        RESTORES.fetch_add(1, Ordering::SeqCst);
-    }
+    use crate::gradle::project::EntryPoint;
+    use crate::model::TaskList;
+    use std::cell::Cell;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::rc::Rc;
+    use tempfile::TempDir;
 
     #[test]
     fn terminal_guard_restores_on_drop() {
-        RESTORES.store(0, Ordering::SeqCst);
+        let restores = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&restores);
         {
-            let _guard = TerminalGuard::new(marker);
+            let _guard = TerminalGuard::new(move || counter.set(counter.get() + 1));
         }
-        assert_eq!(RESTORES.load(Ordering::SeqCst), 1);
+        assert_eq!(restores.get(), 1);
     }
-    use crate::gradle::project::EntryPoint;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
+
+    #[test]
+    fn resize_event_carries_dimensions() {
+        match translate_event(Event::Resize(80, 24)).expect("resize maps to an app event") {
+            AppEvent::Resize(cols, rows) => assert_eq!((cols, rows), (80, 24)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cached_discovery_replays_the_stored_warning() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        let project = gradle::project::Project {
+            root: root.clone(),
+            entry: EntryPoint::OnPath(dir.path().join("gradle")),
+        };
+        let list = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false}]}"#,
+        )
+        .unwrap();
+        cache
+            .store_with_warning(&root, &project.entry, &list, Some("fell back".to_string()))
+            .unwrap();
+
+        let (tx, rx) = channel();
+        spawn_discovery(project, cache, false, tx);
+        let output = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert_eq!(output.list.tasks.len(), 1);
+        assert_eq!(output.warning.as_deref(), Some("fell back"));
+    }
 
     #[test]
     fn shutdown_cancels_a_running_build() {
