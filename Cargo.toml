@@ -6,7 +6,7 @@ readme = "README.md"
 keywords = ["gradle", "tui", "cli", "build"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 name = "gradle-tui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 

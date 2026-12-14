@@ -14,7 +14,7 @@ body:
     attributes:
       label: gradle-tui version
       description: Output of `gradle-tui --version`.
-      placeholder: gradle-tui 0.1.0
+      placeholder: gradle-tui 0.1.1
     validations:
       required: true
 
