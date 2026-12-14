@@ -17,6 +17,14 @@ impl EntryPoint {
         }
     }
 
+    pub fn path(&self) -> &Path {
+        match self {
+            EntryPoint::Wrapper(path)
+            | EntryPoint::WrapperViaSh(path)
+            | EntryPoint::OnPath(path) => path,
+        }
+    }
+
     pub fn program(&self) -> (OsString, Vec<OsString>) {
         match self {
             EntryPoint::Wrapper(path) | EntryPoint::OnPath(path) => {
@@ -35,18 +43,24 @@ pub struct Project {
     pub entry: EntryPoint,
 }
 
-const BUILD_FILES: [&str; 4] = [
-    "settings.gradle",
-    "settings.gradle.kts",
-    "build.gradle",
-    "build.gradle.kts",
-];
+const SETTINGS_FILES: [&str; 2] = ["settings.gradle", "settings.gradle.kts"];
+const BUILD_FILES: [&str; 2] = ["build.gradle", "build.gradle.kts"];
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 pub fn find_root(start: &Path) -> Option<PathBuf> {
-    start
-        .ancestors()
-        .find(|dir| BUILD_FILES.iter().any(|name| dir.join(name).is_file()))
-        .map(Path::to_path_buf)
+    let mut build_fallback = None;
+    for dir in start.ancestors() {
+        if SETTINGS_FILES.iter().any(|name| dir.join(name).is_file()) {
+            return Some(absolute(dir));
+        }
+        if build_fallback.is_none() && BUILD_FILES.iter().any(|name| dir.join(name).is_file()) {
+            build_fallback = Some(dir.to_path_buf());
+        }
+    }
+    build_fallback.map(|dir| absolute(&dir))
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -58,7 +72,8 @@ fn is_executable(path: &Path) -> bool {
 
 pub fn find_entry(root: &Path, path_env: Option<&OsStr>) -> Option<EntryPoint> {
     let wrapper = root.join("gradlew");
-    if wrapper.exists() {
+    if wrapper.is_file() {
+        let wrapper = absolute(&wrapper);
         return Some(if is_executable(&wrapper) {
             EntryPoint::Wrapper(wrapper)
         } else {
@@ -67,7 +82,7 @@ pub fn find_entry(root: &Path, path_env: Option<&OsStr>) -> Option<EntryPoint> {
     }
     let path_env = path_env?;
     std::env::split_paths(path_env)
-        .map(|dir| dir.join("gradle"))
+        .map(|dir| absolute(&dir.join("gradle")))
         .find(|candidate| is_executable(candidate))
         .map(EntryPoint::OnPath)
 }
@@ -115,6 +130,52 @@ mod tests {
     fn find_root_returns_none_without_build_files() {
         let dir = TempDir::new().unwrap();
         assert_eq!(find_root(dir.path()), None);
+    }
+
+    #[test]
+    fn settings_file_wins_over_a_nested_build_file() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(root.join("app/src")).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "").unwrap();
+        fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+
+        assert_eq!(find_root(&root.join("app/src")), Some(root));
+    }
+
+    #[test]
+    fn build_file_is_used_when_no_settings_file_exists() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("plain");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("build.gradle"), "").unwrap();
+
+        assert_eq!(find_root(&root.join("src")), Some(root));
+    }
+
+    #[test]
+    fn find_project_makes_root_and_entry_absolute_for_a_relative_start() {
+        let dir = tempfile::Builder::new()
+            .prefix("gradle-tui-rel-")
+            .tempdir_in(".")
+            .unwrap();
+        let absolute = dir.path().to_path_buf();
+        let relative = absolute
+            .strip_prefix(std::env::current_dir().unwrap())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| absolute.clone());
+        fs::write(absolute.join("settings.gradle.kts"), "").unwrap();
+        fs::write(absolute.join("gradlew"), "#!/bin/sh\n").unwrap();
+        chmod(&absolute.join("gradlew"), 0o755);
+
+        let project = find_project(&relative, None).unwrap();
+        assert!(project.root.is_absolute(), "root: {:?}", project.root);
+        let entry = match project.entry {
+            EntryPoint::Wrapper(path)
+            | EntryPoint::WrapperViaSh(path)
+            | EntryPoint::OnPath(path) => path,
+        };
+        assert!(entry.is_absolute(), "entry: {entry:?}");
     }
 
     #[test]

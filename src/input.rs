@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
@@ -36,8 +36,14 @@ pub enum Action {
 }
 
 pub fn map_key(key: KeyEvent, mode: InputMode) -> Option<Action> {
+    if key.kind == KeyEventKind::Release {
+        return None;
+    }
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         return Some(Action::Interrupt);
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
     }
     match mode {
         InputMode::Help => match key.code {
@@ -156,6 +162,26 @@ mod tests {
             map_key(key(KeyCode::Char('G')), InputMode::Normal),
             Some(Action::Bottom)
         );
+    }
+
+    #[test]
+    fn key_releases_are_ignored() {
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+        assert_eq!(map_key(release, InputMode::Normal), None);
+    }
+
+    #[test]
+    fn alt_modified_keys_are_ignored() {
+        let alt =
+            KeyEvent::new_with_kind(KeyCode::Char('q'), KeyModifiers::ALT, KeyEventKind::Press);
+        assert_eq!(map_key(alt, InputMode::Normal), None);
+        let alt_filter =
+            KeyEvent::new_with_kind(KeyCode::Char('x'), KeyModifiers::ALT, KeyEventKind::Press);
+        assert_eq!(map_key(alt_filter, InputMode::Filter), None);
     }
 
     #[test]

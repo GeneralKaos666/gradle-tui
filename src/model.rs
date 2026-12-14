@@ -71,8 +71,7 @@ impl TaskList {
             bail!("unsupported task dump schema {} (expected 1)", list.schema);
         }
         let mut list = list;
-        list.tasks
-            .retain(|task| task.group.as_deref() != Some("gradle-tui"));
+        list.tasks.retain(|task| task.path != ":gradleTuiDump");
         Ok(list)
     }
 
@@ -272,6 +271,16 @@ mod tests {
         let list = TaskList::from_json(dump.as_bytes()).unwrap();
         assert_eq!(list.tasks.len(), 1);
         assert_eq!(list.tasks[0].name, "assemble");
+    }
+
+    #[test]
+    fn only_the_generated_dump_task_is_removed() {
+        let dump = r#"{"schema":1,"root":"/p","tasks":[
+          {"projectPath":":","name":"gradleTuiDump","path":":gradleTuiDump","group":"gradle-tui","description":"d","internal":false},
+          {"projectPath":":","name":"userTask","path":":userTask","group":"gradle-tui","description":"real","internal":false}]}"#;
+        let list = TaskList::from_json(dump.as_bytes()).unwrap();
+        assert_eq!(list.tasks.len(), 1);
+        assert_eq!(list.tasks[0].path, ":userTask");
     }
 
     #[test]

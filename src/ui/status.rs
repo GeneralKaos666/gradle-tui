@@ -2,9 +2,39 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Focus, State};
 use crate::ui::theme;
+
+fn single_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
+}
+
+fn clip(text: &str, width: usize) -> String {
+    let text = single_line(text);
+    if width == 0 {
+        return String::new();
+    }
+    if text.width() <= width {
+        return text;
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > width - 1 {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
@@ -20,7 +50,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         ));
     } else {
         match &app.command {
-            Some(command) => spans.push(Span::raw(format!("$ {command}"))),
+            Some(command) => {
+                let budget = (area.width as usize / 2).max(8);
+                spans.push(Span::raw(format!("$ {}", clip(command, budget))));
+            }
             None => spans.push(Span::styled(
                 "no command yet",
                 Style::default().fg(theme::MUTED),
@@ -81,8 +114,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ));
 
     if let Some(notice) = &app.notice {
+        let budget = (area.width as usize / 3).max(8);
         spans.push(Span::styled(
-            format!("  {notice}"),
+            format!("  {}", clip(notice, budget)),
             Style::default().fg(theme::WARNING),
         ));
     }
@@ -168,6 +202,30 @@ mod tests {
         a.args_input = Some("--info".to_string());
         let text = render(&a, 120, 3);
         assert!(text.contains("args> --info"), "got:\n{text}");
+    }
+
+    #[test]
+    fn long_command_and_notice_do_not_hide_the_exit_and_focus() {
+        let mut a = app();
+        a.command = Some("x".repeat(300));
+        a.notice = Some("y".repeat(300));
+        a.exit = Some(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        let text = render(&a, 80, 3);
+        assert!(text.contains("exit 0"), "got:\n{text}");
+        assert!(text.contains("focus:"), "got:\n{text}");
+    }
+
+    #[test]
+    fn multiline_notices_are_flattened() {
+        let mut a = app();
+        a.notice = Some("first\nsecond".to_string());
+        let text = render(&a, 120, 3);
+        assert!(text.contains("first second"), "got:\n{text}");
     }
 
     #[test]

@@ -59,11 +59,12 @@ pub struct App {
     pub started: Option<Instant>,
     pub exit: Option<ExitInfo>,
     pub help: bool,
-    pub failure: Option<Failure>,
     pub spinner: usize,
     pub notice: Option<String>,
     pub quit_armed_at: Option<Instant>,
     pub refresh_requested: bool,
+    pub cancel_discovery_requested: bool,
+    pub args_dirty: bool,
     filter_cache: RefCell<Option<FilterCache>>,
 }
 
@@ -88,11 +89,12 @@ impl App {
             started: None,
             exit: None,
             help: false,
-            failure: None,
             spinner: 0,
             notice: None,
             quit_armed_at: None,
             refresh_requested: false,
+            cancel_discovery_requested: false,
+            args_dirty: false,
             filter_cache: RefCell::new(None),
         }
     }
@@ -198,6 +200,10 @@ impl App {
             .project
             .as_ref()
             .map(|project| crate::gradle::runner::render_command(&project.entry, &spec));
+        if let Some(command) = &self.command {
+            self.log
+                .push_line(format!("$ {command}").into_bytes(), false);
+        }
         self.run = Some(spec.clone());
         self.pending_run = Some(spec);
         self.started = Some(Instant::now());
@@ -227,6 +233,8 @@ impl App {
             Action::Interrupt => {
                 if self.is_running() {
                     self.state = State::Cancelling;
+                } else if matches!(self.state, State::Discovering) {
+                    self.cancel_discovery_requested = true;
                 } else {
                     return Control::Quit;
                 }
@@ -234,6 +242,8 @@ impl App {
             Action::CancelBuild => {
                 if self.is_running() {
                     self.state = State::Cancelling;
+                } else if matches!(self.state, State::Discovering) {
+                    self.cancel_discovery_requested = true;
                 }
             }
             Action::OpenFilter => {
@@ -259,14 +269,14 @@ impl App {
             Action::CloseInput => {
                 if self.args_input.is_some() {
                     self.args_input = None;
-                } else {
+                } else if self.filter_active || !self.filter.is_empty() {
                     self.filter.clear();
                     self.filter_active = false;
                     self.selected = 0;
                 }
             }
             Action::OpenArgs => {
-                let args = if !self.pending_args.is_empty() {
+                let args = if self.args_dirty {
                     &self.pending_args
                 } else {
                     self.last_run
@@ -286,6 +296,7 @@ impl App {
                     match tokenize_args(&input) {
                         Ok(args) => {
                             self.pending_args = args;
+                            self.args_dirty = true;
                             self.args_input = None;
                             self.notice = None;
                         }
@@ -310,7 +321,7 @@ impl App {
                 if let Some(refusal) = self.run_refusal() {
                     self.notice = Some(refusal.to_string());
                 } else if let Some(mut spec) = self.last_run.clone() {
-                    if !self.pending_args.is_empty() {
+                    if self.args_dirty {
                         spec.extra_args = self.pending_args.clone();
                     }
                     self.start_run(spec);
@@ -398,7 +409,6 @@ impl App {
                 if !self.is_running() {
                     self.state = State::Browsing;
                 }
-                self.failure = None;
                 self.selected = previous
                     .and_then(|path| self.filtered().iter().position(|task| task.path == path))
                     .unwrap_or(0);
@@ -413,12 +423,19 @@ impl App {
                         Some("task discovery failed — the running build is unaffected".to_string());
                     return;
                 }
+                if !self.tasks.tasks.is_empty() {
+                    let summary = text.lines().next().unwrap_or("see the task dump error");
+                    self.notice = Some(format!(
+                        "task discovery failed — {summary} (press R to retry)"
+                    ));
+                    self.state = State::Browsing;
+                    return;
+                }
                 let failure = Failure {
                     title: "task discovery failed".to_string(),
                     body: lines[start..].join("\n"),
                     hint: "press R to retry".to_string(),
                 };
-                self.failure = Some(failure.clone());
                 self.state = State::Failed(failure);
             }
         }
@@ -426,14 +443,24 @@ impl App {
 
     pub fn handle_runner_msg(&mut self, msg: RunnerMsg) {
         match msg {
-            RunnerMsg::Spawned { command } => self.command = Some(command),
+            RunnerMsg::Spawned { command } => {
+                self.command = Some(command);
+                self.notice = None;
+            }
             RunnerMsg::Log(line) => self.log.push_line(line.bytes, line.replace),
             RunnerMsg::Finished(exit) => {
                 self.exit = Some(exit);
                 self.state = State::Browsing;
-                self.last_run = self.run.take();
+                let finished_run = self.run.take();
+                if let Some(run) = &finished_run
+                    && self.pending_args == run.extra_args
+                {
+                    self.args_dirty = false;
+                }
+                self.last_run = finished_run;
                 self.pending_run = None;
                 self.quit_armed_at = None;
+                self.notice = None;
             }
             RunnerMsg::FailedToStart(error) => {
                 self.notice = Some(error);
@@ -474,6 +501,23 @@ mod tests {
         let app = app();
         assert!(matches!(app.state, State::Browsing));
         assert_eq!(app.filtered().len(), 2);
+    }
+
+    #[test]
+    fn discovery_failure_with_existing_tasks_keeps_browsing() {
+        let mut app = app();
+        app.state = State::Discovering;
+        app.handle_discovery(Err(anyhow::anyhow!("gradle exploded")));
+        assert!(matches!(app.state, State::Browsing));
+        assert_eq!(app.filtered().len(), 2);
+        assert!(
+            app.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("task discovery failed"),
+            "notice: {:?}",
+            app.notice
+        );
     }
 
     #[test]
@@ -576,7 +620,6 @@ mod tests {
         });
         app.handle_discovery(Err(anyhow::anyhow!("gradle exploded")));
         assert!(matches!(app.state, State::Running));
-        assert!(app.failure.is_none());
         assert!(
             app.notice
                 .as_deref()
@@ -646,6 +689,134 @@ mod tests {
         );
         let again = app.apply(Action::Quit);
         assert!(matches!(again, Control::Quit));
+    }
+
+    #[test]
+    fn finished_run_keeps_args_edited_while_it_was_running() {
+        let mut app = app();
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
+        app.pending_args = Vec::new();
+        app.args_dirty = true;
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
+        assert!(app.args_dirty);
+        app.apply(Action::Rerun);
+        assert_eq!(app.run.as_ref().unwrap().extra_args, Vec::<String>::new());
+    }
+
+    #[test]
+    fn finished_run_clears_unchanged_args_as_dirty() {
+        let mut app = app();
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
+        app.pending_args = vec!["--info".into()];
+        app.args_dirty = true;
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
+        assert!(!app.args_dirty);
+    }
+
+    #[test]
+    fn finished_run_clears_stale_notices() {
+        let mut app = app();
+        app.state = State::Running;
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.notice = Some("press q again to quit while building".to_string());
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
+        assert!(app.notice.is_none(), "notice: {:?}", app.notice);
+    }
+
+    #[test]
+    fn escape_without_a_filter_keeps_the_selection() {
+        let mut app = app();
+        app.selected = 1;
+        app.apply(Action::CloseInput);
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn cancel_build_while_discovering_requests_cancellation() {
+        let mut app = app();
+        app.state = State::Discovering;
+        let control = app.apply(Action::CancelBuild);
+        assert!(matches!(control, Control::Continue));
+        assert!(app.cancel_discovery_requested);
+        assert!(matches!(app.state, State::Discovering));
+    }
+
+    #[test]
+    fn interrupt_while_discovering_requests_cancellation() {
+        let mut app = app();
+        app.state = State::Discovering;
+        let control = app.apply(Action::Interrupt);
+        assert!(matches!(control, Control::Continue));
+        assert!(app.cancel_discovery_requested);
+        assert!(matches!(app.state, State::Discovering));
+    }
+
+    #[test]
+    fn starting_a_run_writes_a_command_separator_to_the_log() {
+        use crate::gradle::project::{EntryPoint, Project};
+
+        let mut app = app();
+        app.project = Some(Project {
+            root: std::path::PathBuf::from("/p"),
+            entry: EntryPoint::Wrapper(std::path::PathBuf::from("/p/gradlew")),
+        });
+        app.selected = 1;
+        app.apply(Action::RunSelected);
+        assert_eq!(app.log.len(), 1);
+        let line = String::from_utf8_lossy(app.log.visible(1)[0]);
+        assert!(line.contains("$ ./gradlew :app:test"), "line: {line}");
+    }
+
+    #[test]
+    fn args_prompt_respects_an_explicitly_empty_args_edit() {
+        let mut app = app();
+        app.last_run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
+        app.apply(Action::OpenArgs);
+        app.args_input = Some(String::new());
+        app.apply(Action::ConfirmArgs);
+        app.apply(Action::OpenArgs);
+        assert_eq!(app.args_input.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn rerun_with_explicitly_empty_args_uses_no_args() {
+        let mut app = app();
+        app.last_run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec!["--info".into()],
+        });
+        app.apply(Action::OpenArgs);
+        app.args_input = Some(String::new());
+        app.apply(Action::ConfirmArgs);
+        app.apply(Action::Rerun);
+        assert_eq!(app.run.as_ref().unwrap().extra_args, Vec::<String>::new());
     }
 
     #[test]
@@ -794,6 +965,7 @@ mod tests {
             extra_args: vec!["--info".into()],
         });
         app.pending_args = vec!["--offline".into()];
+        app.args_dirty = true;
         app.apply(Action::Rerun);
         assert_eq!(app.run.as_ref().unwrap().extra_args, vec!["--offline"]);
     }

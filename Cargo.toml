@@ -8,6 +8,7 @@ categories = ["command-line-utilities", "development-tools::build-utils"]
 name = "gradle-tui"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 
 [dependencies]
 anyhow = "1.0.105"

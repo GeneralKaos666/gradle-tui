@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -8,15 +9,47 @@ use sha2::{Digest, Sha256};
 use crate::gradle::project::EntryPoint;
 use crate::model::TaskList;
 
-const WATCHED_FILES: [&str; 7] = [
+const WATCHED_NAMES: [&str; 6] = [
     "settings.gradle",
     "settings.gradle.kts",
     "build.gradle",
     "build.gradle.kts",
     "gradle.properties",
-    "gradle/libs.versions.toml",
-    "gradle/wrapper/gradle-wrapper.properties",
+    "libs.versions.toml",
 ];
+const WATCHED_WRAPPER: &str = "gradle-wrapper.properties";
+const IGNORED_DIRS: [&str; 10] = [
+    "build",
+    ".gradle",
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    ".idea",
+    ".kotlin",
+    "generated",
+];
+const SOURCE_DIRS: [&str; 10] = [
+    "src",
+    "res",
+    "assets",
+    "resources",
+    "java",
+    "kotlin",
+    "test",
+    "androidTest",
+    "testFixtures",
+    "main",
+];
+const CONVENTION_DIRS: [&str; 4] = [
+    "buildSrc",
+    "build-logic",
+    "build-plugins",
+    "convention-plugins",
+];
+const MAX_FINGERPRINT_DEPTH: usize = 12;
+const MAX_FINGERPRINT_FILES: usize = 20_000;
 
 #[derive(Debug, Clone)]
 pub struct Cache {
@@ -69,7 +102,7 @@ impl Cache {
         if file.schema != 1
             || file.list.schema != 1
             || file.entry != entry.label()
-            || file.fingerprint != fingerprint(root)
+            || file.fingerprint != fingerprint(root, entry)
         {
             return None;
         }
@@ -91,19 +124,21 @@ impl Cache {
         let file = CacheFile {
             schema: 1,
             entry: entry.label(),
-            fingerprint: fingerprint(root),
+            fingerprint: fingerprint(root, entry),
             list: list.clone(),
             warning,
         };
         let path = self.path(root);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("creating cache dir {}", parent.display()))?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec(&file)?)
-            .with_context(|| format!("writing cache {}", tmp.display()))?;
-        fs::rename(&tmp, &path).with_context(|| format!("moving cache into {}", path.display()))?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating cache dir {}", parent.display()))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("creating temporary cache in {}", parent.display()))?;
+        tmp.write_all(&serde_json::to_vec(&file)?)
+            .with_context(|| format!("writing cache for {}", path.display()))?;
+        tmp.persist(&path)
+            .map_err(|error| error.error)
+            .with_context(|| format!("moving cache into {}", path.display()))?;
         Ok(())
     }
 }
@@ -117,29 +152,85 @@ fn mtime_nanos(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn fingerprint(root: &Path) -> Vec<(String, u64)> {
-    let mut watched: Vec<PathBuf> = WATCHED_FILES.iter().map(|name| root.join(name)).collect();
-    if let Ok(entries) = fs::read_dir(root) {
-        let mut children: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect();
-        children.sort();
-        for child in children {
-            watched.push(child.join("build.gradle"));
-            watched.push(child.join("build.gradle.kts"));
+fn watched_file(path: &Path, watch_sources: bool) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if WATCHED_NAMES.contains(&name) || name == WATCHED_WRAPPER {
+        return true;
+    }
+    watch_sources
+        && matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("kt" | "kts" | "java" | "groovy")
+        )
+}
+
+fn collect_watched_files(
+    dir: &Path,
+    depth: usize,
+    watch_sources: bool,
+    watched: &mut Vec<PathBuf>,
+) {
+    if depth > MAX_FINGERPRINT_DEPTH || watched.len() >= MAX_FINGERPRINT_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    children.sort();
+    for path in children {
+        if watched.len() >= MAX_FINGERPRINT_FILES {
+            return;
+        }
+        let Ok(file_type) = fs::symlink_metadata(&path).map(|meta| meta.file_type()) else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name.starts_with('.') || IGNORED_DIRS.contains(&name) {
+                continue;
+            }
+            if !watch_sources && SOURCE_DIRS.contains(&name) {
+                continue;
+            }
+            let child_watch_sources = watch_sources || CONVENTION_DIRS.contains(&name);
+            collect_watched_files(&path, depth + 1, child_watch_sources, watched);
+        } else if file_type.is_file() && watched_file(&path, watch_sources) {
+            watched.push(path);
         }
     }
+}
+
+pub fn fingerprint(root: &Path, entry: &EntryPoint) -> Vec<(String, u64)> {
+    let mut watched = Vec::new();
+    let root_watches_sources = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| CONVENTION_DIRS.contains(&name));
+    collect_watched_files(root, 0, root_watches_sources, &mut watched);
+
+    let entry_path = entry.path().to_path_buf();
+    watched.push(entry_path.clone());
+    watched.sort();
+    watched.dedup();
+
     watched
         .into_iter()
         .map(|path| {
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            (relative, mtime_nanos(&path))
+            let key = if path == entry_path {
+                format!("entry:{}:{}", entry.label(), path.display())
+            } else {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string()
+            };
+            (key, mtime_nanos(&path))
         })
         .collect()
 }
@@ -183,6 +274,64 @@ mod tests {
         cache.store(&root, &entry(&root), &list()).unwrap();
         let loaded = cache.load(&root, &entry(&root)).unwrap();
         assert_eq!(loaded.tasks.len(), 1);
+    }
+
+    #[test]
+    fn load_is_none_after_a_nested_build_file_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        let nested = root.join("app/nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "").unwrap();
+        fs::write(nested.join("build.gradle.kts"), "").unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache.store(&root, &entry(&root), &list()).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        fs::write(nested.join("build.gradle.kts"), "plugins { base }\n").unwrap();
+        assert!(cache.load(&root, &entry(&root)).is_none());
+    }
+
+    #[test]
+    fn load_is_none_after_a_buildsrc_source_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        let plugin = root.join("buildSrc/src/main/kotlin/Plugins.kt");
+        fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "").unwrap();
+        fs::write(&plugin, "class Plugins\n").unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache.store(&root, &entry(&root), &list()).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        fs::write(&plugin, "class Plugins2\n").unwrap();
+        assert!(cache.load(&root, &entry(&root)).is_none());
+    }
+
+    #[test]
+    fn normal_source_changes_do_not_invalidate_the_cache() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        let source = root.join("src/main/kotlin/App.kt");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "").unwrap();
+        fs::write(&source, "class App\n").unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache.store(&root, &entry(&root), &list()).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        fs::write(&source, "class App2\n").unwrap();
+        assert!(cache.load(&root, &entry(&root)).is_some());
+    }
+
+    #[test]
+    fn load_is_none_after_the_entry_point_changes() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/gradle"), "#!/bin/sh\n").unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        cache.store(&root, &entry(&root), &list()).unwrap();
+        thread::sleep(Duration::from_millis(10));
+        fs::write(root.join("bin/gradle"), "#!/bin/sh\nexit 0\n").unwrap();
+        assert!(cache.load(&root, &entry(&root)).is_none());
     }
 
     #[test]
@@ -272,7 +421,10 @@ mod smoke_tests {
             cache.path(&project.root).exists()
         );
         eprintln!("entry={}", project.entry.label());
-        eprintln!("fingerprint={:?}", fingerprint(&project.root));
+        eprintln!(
+            "fingerprint={:?}",
+            fingerprint(&project.root, &project.entry)
+        );
         eprintln!(
             "loaded={:?}",
             cache

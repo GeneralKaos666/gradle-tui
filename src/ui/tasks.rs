@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::App;
 use crate::model::Task;
@@ -76,9 +76,17 @@ fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
+    let total: usize = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| c.width().unwrap_or(0))
+        .sum();
+    if total <= width {
+        return text.chars().filter(|c| !c.is_control()).collect::<String>();
+    }
     let mut out = String::new();
     let mut used = 0;
-    for c in text.chars() {
+    for c in text.chars().filter(|c| !c.is_control()) {
         let w = c.width().unwrap_or(0);
         if used + w > width.saturating_sub(1) {
             out.push('…');
@@ -88,6 +96,10 @@ fn truncate(text: &str, width: usize) -> String {
         used += w;
     }
     out
+}
+
+fn padding(display_name: &str, name_width: usize) -> usize {
+    name_width.saturating_sub(display_name.width()) + 2
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -118,10 +130,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         let Some(task) = row.task else { continue };
         let marker = if row.selected { "> " } else { "  " };
         let display_name = task.display_name();
+        let name_text = truncate(&display_name, name_width);
+        let pad = padding(&name_text, name_width);
         let mut spans = vec![
             Span::raw(marker),
             Span::styled(
-                truncate(&display_name, name_width),
+                name_text,
                 Style::default().add_modifier(if row.selected {
                     Modifier::BOLD
                 } else {
@@ -133,7 +147,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             && inner_width >= 58
             && let Some(description) = &task.description
         {
-            let pad = name_width.saturating_sub(display_name.len()) + 2;
             spans.push(Span::raw(" ".repeat(pad)));
             spans.push(Span::styled(
                 truncate(description, desc_width),
@@ -313,5 +326,16 @@ mod tests {
         a.tasks.tasks[0].description = Some("x".repeat(300));
         let text = render(&a, 60, 20);
         assert!(text.contains('…'), "got:\n{text}");
+    }
+
+    #[test]
+    fn text_that_exactly_fits_is_not_truncated() {
+        assert_eq!(truncate("abcd", 4), "abcd");
+    }
+
+    #[test]
+    fn padding_uses_display_width() {
+        assert_eq!(padding("abcd", 10), 8);
+        assert_eq!(padding("日本", 10), 8);
     }
 }

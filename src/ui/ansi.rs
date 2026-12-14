@@ -41,11 +41,10 @@ fn color_256(index: u8) -> Color {
             let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
             Color::Rgb(level(r), level(g), level(b))
         }
-        _ => Color::Rgb(
-            index.saturating_sub(232) * 10,
-            index.saturating_sub(232) * 10,
-            index.saturating_sub(232) * 10,
-        ),
+        _ => {
+            let level = index.saturating_sub(232) * 10 + 8;
+            Color::Rgb(level, level, level)
+        }
     }
 }
 
@@ -148,7 +147,7 @@ pub fn parse(bytes: &[u8]) -> Vec<Span<'static>> {
                     apply_sgr(&mut style, &params);
                 }
             }
-            Some(']') => {
+            Some(']' | 'P' | 'X' | '^' | '_') => {
                 while let Some(next) = chars.next() {
                     if next == '\x07' {
                         break;
@@ -223,5 +222,17 @@ mod tests {
         assert_eq!(color_256(8), Color::DarkGray);
         assert_eq!(color_256(9), Color::LightRed);
         assert_eq!(color_256(15), Color::White);
+    }
+
+    #[test]
+    fn grayscale_colors_match_xterm() {
+        assert_eq!(color_256(232), Color::Rgb(8, 8, 8));
+        assert_eq!(color_256(255), Color::Rgb(238, 238, 238));
+    }
+
+    #[test]
+    fn dcs_and_apc_payloads_are_dropped() {
+        assert_eq!(text(&parse(b"\x1bPpayload\x1b\\hi")), "hi");
+        assert_eq!(text(&parse(b"\x1b_payload\x1b\\hi")), "hi");
     }
 }

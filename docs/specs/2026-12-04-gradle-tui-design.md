@@ -101,9 +101,10 @@ States: `Booting`, `Discovering`, `Browsing`, `Running`, `Cancelling`,
 ### Project detection
 
 Starting directory is `argv[1]` if given, else the process cwd. Walk upward
-from it to the nearest directory containing `settings.gradle`,
-`settings.gradle.kts`, `build.gradle`, or `build.gradle.kts`. That directory
-is the project root.
+to the nearest directory containing `settings.gradle` or
+`settings.gradle.kts`; if no settings file exists anywhere upward, use the
+nearest directory containing `build.gradle` or `build.gradle.kts`. That
+directory is the project root, stored as an absolute path.
 
 Entry point selection, in order:
 
@@ -120,7 +121,8 @@ the cache namespace.
 
 ```
 <entry> -I <init-script> -PgradleTuiOut=<tmp.json> gradleTuiDump \
-        -Dorg.gradle.configureondemand=false --quiet --console=plain
+        -Dorg.gradle.configureondemand=false --quiet --console=plain \
+        --no-configuration-cache
 ```
 
 The init script is embedded in the binary (`include_str!`), written to a
@@ -184,8 +186,11 @@ stdout and performs no task realization until `doLast` runs.
 Because the dump must see subprojects even when configuration-on-demand is
 enabled, discovery passes `-Dorg.gradle.configureondemand=false`.
 
-Discovery timeout: 180 seconds, then `Failed` with a timeout message. Elapsed
-time and a spinner are shown while waiting.
+Discovery timeout: 180 seconds, then `Failed` with a timeout message (or a
+status-bar notice when a refresh fails after a task list is already loaded).
+The fallback attempt has the same timeout. Discovery can be cancelled with `c` or
+`Ctrl-C`; the child process group is killed. Elapsed time and a spinner are
+shown while waiting.
 
 ### Task model
 
@@ -209,21 +214,25 @@ root project.
 ### Cache
 
 Path: `~/.cache/gradle-tui/tasks-<sha256(abs_root).hex>.json`.
-Contents: schema version, entry point path, Gradle version if known, mtime
-stamps of the files below, and the task array.
+Contents: schema version, entry point label, mtime stamps of the watched
+files, and the task array.
 
-Invalidation: any of these changes count as stale —
+Invalidation: the cache is stale when the entry point or any watched file
+under the project root changes. The walk skips VCS, Gradle, build-output, and
+dependency directories and records:
 
 - `settings.gradle`, `settings.gradle.kts`
-- `build.gradle`, `build.gradle.kts` in root or any first-level subproject
-  directory
-- `gradle.properties`
-- `gradle/libs.versions.toml`
-- `gradle/wrapper/gradle-wrapper.properties`
-- selected entry point path
+- `build.gradle`, `build.gradle.kts` at any depth (including `buildSrc` and
+  convention builds)
+- `gradle.properties` at any depth
+- `libs.versions.toml` at any depth
+- `gradle-wrapper.properties` at any depth
+- Kotlin, Java, and Groovy sources under `buildSrc`, `build-logic`,
+  `build-plugins`, or `convention-plugins`
+- the selected entry point executable
 
-`R` always bypasses and overwrites the cache. A corrupt or schema-mismatched
-cache is ignored, not reported as failure.
+`R` re-resolves the project root, bypasses, and overwrites the cache. A
+corrupt or schema-mismatched cache is ignored, not reported as failure.
 
 ### Fallback parser
 
@@ -231,14 +240,17 @@ If the dump task is not found, JSON is absent, or the init script is rejected
 (Gradle too old), run:
 
 ```
-<entry> tasks --all --console=plain
+<entry> tasks --all --console=plain --no-configuration-cache
 ```
 
+If Gradle reports that `--no-configuration-cache` is unknown (older than
+Gradle 6.6), both attempts are retried without that flag.
+
 Parse lines of the form `<name> - <description>`, tracking the current group
-from the `=== Group ===`-style headers Gradle emits, and subproject headers
-(`----- Project :app -----`). Descriptions are best-effort. Tasks with no
-description and no group are marked internal. If the fallback also yields
-nothing, `Failed` explains both attempts.
+from the dash-underlined section headings Gradle emits. The `Other` section
+maps to no group. Tasks with no group and no description are marked internal;
+a grouped task without a description stays visible. If the fallback also
+yields nothing, `Failed` explains both attempts.
 
 ### Execution
 
@@ -304,10 +316,10 @@ Two panes plus a status bar and a footer.
   nothing has run, the log pane shows the exact command that will run and a
   short hint.
 - Long descriptions truncate with an ellipsis; the selected row is
-  highlighted and its full description is shown in the footer area on
-  narrow terminals.
-- Status bar shows: exact command, spinner plus elapsed while running, then
-  exit code colored green/red, then `cancelled`/`killed` when applicable.
+  highlighted. Descriptions are dropped below 60 columns.
+- Status bar shows the command (clipped on narrow terminals; the log records
+  the full line), spinner plus elapsed while running, then exit code colored
+  green/red, then `cancelled`/`killed` when applicable.
 - Minimum supported terminal: 80x24. Below 60 columns, the description column
   is dropped rather than wrapped.
 
@@ -338,8 +350,9 @@ Enter while running shows a notice instead of starting a second build.
 - No build file found upward from start dir: list checked paths, suggest
   passing a project path.
 - No wrapper and no `gradle` on PATH: name both, no fallback attempt.
-- Discovery non-zero exit: `Failed` with exit code and last 20 lines, `R`
-  retries.
+- Initial discovery failure: `Failed` with the exit code and last 20 lines.
+  A failed refresh with a known task list keeps browsing and reports the
+  failure in the status bar. `R` retries either case.
 - Discovery success but zero tasks: explicit message naming both the JSON
   and fallback attempts.
 - Cache read or write failure: ignored; discovery proceeds live.

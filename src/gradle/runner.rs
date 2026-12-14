@@ -253,6 +253,14 @@ impl Runner {
         });
     }
 
+    pub fn force_kill(&self) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        self.killed.store(true, Ordering::SeqCst);
+        signal_group(self.pid, Signal::SIGKILL);
+    }
+
     pub fn pid(&self) -> i32 {
         self.pid
     }

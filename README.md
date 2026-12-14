@@ -18,7 +18,9 @@ cargo install --path .
 ```
 
 Requires a Gradle project (a `gradlew` wrapper or `gradle` on `PATH`) and a
-JDK that Gradle itself can use.
+JDK that Gradle itself can use. Linux, macOS, and Termux are supported.
+Windows is not supported yet: the runner relies on Unix process groups and
+signals. Building from source requires Rust 1.88 or newer.
 
 ## Usage
 
@@ -28,9 +30,12 @@ gradle-tui ~/my/app   # or any path inside the project
 ```
 
 The tool walks upward from the given path to find the nearest
-`settings.gradle{,.kts}` or `build.gradle{,.kts}`, prefers `./gradlew`, and
-asks Gradle for every task in the root project and its subprojects. Results
-are cached per project and refreshed when build files change.
+`settings.gradle{,.kts}`, falling back to the nearest `build.gradle{,.kts}`
+when no settings file exists, prefers `./gradlew`, and asks Gradle for every
+task in the root project and its subprojects. Results
+are cached per project and refreshed when watched build inputs change,
+including nested project files, version catalogs, and buildSrc/build-logic
+sources.
 
 ## Keys
 
@@ -40,7 +45,7 @@ are cached per project and refreshed when build files change.
 | `Esc` | close filter/overlay, clear filter |
 | `Enter` | run selected task |
 | `a` | edit extra Gradle arguments (prefilled with the last ones) |
-| `c` | cancel the running build (SIGINT, then SIGTERM, then SIGKILL) |
+| `c` | cancel the running build or task discovery (SIGINT, then SIGTERM, then SIGKILL) |
 | `r` | rerun the last task with the current arguments |
 | `t` | show or hide internal/undescribed tasks |
 | `R` | refresh task discovery, bypassing the cache |
@@ -50,7 +55,7 @@ are cached per project and refreshed when build files change.
 | `f` | toggle tail-follow on the output |
 | `?` | help overlay |
 | `q` | quit (asks for a second press while a build runs; quitting cancels it) |
-| `Ctrl-C` | cancel a running build; quit when idle |
+| `Ctrl-C` | cancel a running build or discovery; quit when idle |
 
 Extra arguments are passed straight to Gradle with no shell in between, so
 `-Pfoo=bar`, `--info`, `--offline`, and quoted values behave as you type them.
@@ -59,16 +64,19 @@ Extra arguments are passed straight to Gradle with no shell in between, so
 
 Nothing is written into the project source tree. The init script and the JSON
 task dump live in a temporary directory and are deleted afterwards. The cache
-lives at `~/.cache/gradle-tui/tasks-<hash>.json`.
+lives in the platform cache directory, normally
+`~/.cache/gradle-tui/tasks-<hash>.json` on Linux and Termux.
 
 Gradle itself still creates `.gradle/` when it configures a build, and
 `build/` when a task runs, exactly as it does for `gradle tasks`.
 
-If the task dump is unsupported (very old Gradle), the tool falls back to
-parsing `gradle tasks --all` and tells you in the status bar.
+If the task dump is unsupported (very old Gradle), the tool retries without
+flags that old versions reject, then falls back to parsing
+`gradle tasks --all` and tells you in the status bar.
 
-Discovery and fallback run with `--no-configuration-cache`, because reading the
-task graph at execution time is incompatible with Gradle's configuration cache.
+Discovery and fallback disable the configuration cache when the Gradle version
+supports the flag, because reading the task graph at execution time is
+incompatible with it; older versions are retried without the flag.
 
 ## Development
 

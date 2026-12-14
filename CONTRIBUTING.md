@@ -19,7 +19,8 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 You need:
 
-- Rust 1.85 or newer (the crate uses edition 2024).
+- Rust 1.88 or newer (edition 2024 plus the let-chain syntax used by the
+  event loop).
 - A JDK and Gradle that work together. `./gradlew` or `gradle` on `PATH` is
   enough for the smoke tests.
 - A POSIX shell environment. The runner uses Unix process groups, so Windows is

@@ -20,28 +20,44 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return;
     }
     if let crate::app::State::Failed(failure) = &app.state {
-        let lines = vec![
+        let mut lines = vec![
             ratatui::text::Line::from(ratatui::text::Span::styled(
                 failure.title.clone(),
                 theme::header().fg(theme::ERROR),
             )),
             ratatui::text::Line::from(""),
-            ratatui::text::Line::from(failure.body.clone()),
-            ratatui::text::Line::from(""),
-            ratatui::text::Line::from(ratatui::text::Span::styled(
-                failure.hint.clone(),
-                ratatui::style::Style::default().fg(theme::WARNING),
-            )),
         ];
+        if failure.body.is_empty() {
+            lines.push(ratatui::text::Line::from(""));
+        } else {
+            lines.extend(
+                failure
+                    .body
+                    .lines()
+                    .map(|line| ratatui::text::Line::from(line.to_string())),
+            );
+        }
+        lines.push(ratatui::text::Line::from(""));
+        lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+            failure.hint.clone(),
+            ratatui::style::Style::default().fg(theme::WARNING),
+        )));
         let paragraph = ratatui::widgets::Paragraph::new(lines)
             .block(ratatui::widgets::Block::bordered().title(" Error "))
             .wrap(ratatui::widgets::Wrap { trim: false });
         frame.render_widget(paragraph, area);
         return;
     }
-    let compact = area.height < 12;
-    let chunks = if compact {
-        Layout::vertical([Constraint::Percentage(50), Constraint::Min(3)]).split(area)
+    let show_status = area.height >= 4;
+    let chunks = if !show_status {
+        Layout::vertical([Constraint::Percentage(50), Constraint::Min(1)]).split(area)
+    } else if area.height < 12 {
+        Layout::vertical([
+            Constraint::Percentage(50),
+            Constraint::Min(2),
+            Constraint::Length(1),
+        ])
+        .split(area)
     } else {
         Layout::vertical([
             Constraint::Percentage(45),
@@ -53,7 +69,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     tasks::draw(frame, chunks[0], app);
     log::draw(frame, chunks[1], app);
-    if !compact {
+    if show_status {
         status::draw(frame, chunks[2], app);
     }
 }
@@ -114,6 +130,7 @@ $ ./gradlew assemble  focus: tasks  / search  enter run  a args  c cancel  r rer
         assert!(text.contains("cancel"), "got:\n{text}");
         assert!(text.contains("rerun"), "got:\n{text}");
         assert!(text.contains("refresh"), "got:\n{text}");
+        assert!(text.contains("Ctrl-C"), "got:\n{text}");
     }
 
     #[test]
@@ -130,5 +147,45 @@ $ ./gradlew assemble  focus: tasks  / search  enter run  a args  c cancel  r rer
         assert!(text.contains("task discovery failed"), "got:\n{text}");
         assert!(text.contains("gradle exploded"), "got:\n{text}");
         assert!(text.contains("press R to retry"), "got:\n{text}");
+    }
+
+    #[test]
+    fn failure_body_lines_stay_on_separate_rows() {
+        let mut app = App::new();
+        app.state = crate::app::State::Failed(Failure {
+            title: "task discovery failed".to_string(),
+            body: "first diagnostic\nsecond diagnostic".to_string(),
+            hint: "press R to retry".to_string(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(
+            text.lines().any(
+                |line| line.contains("second diagnostic") && !line.contains("first diagnostic")
+            ),
+            "got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn tiny_frames_do_not_panic() {
+        let app = App::new();
+        for height in 1..=6 {
+            let mut terminal = Terminal::new(TestBackend::new(20, height)).unwrap();
+            terminal.draw(|f| draw(f, &app)).unwrap();
+        }
+    }
+
+    #[test]
+    fn short_terminal_still_shows_the_status_prompt() {
+        let mut app = App::new();
+        app.state = crate::app::State::Browsing;
+        app.filter_active = true;
+        app.filter = "test".to_string();
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("/test"), "got:\n{text}");
     }
 }
