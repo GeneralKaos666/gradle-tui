@@ -37,6 +37,11 @@ are cached per project and refreshed when watched build inputs change,
 including nested project files, version catalogs, and buildSrc/build-logic
 sources.
 
+While a build runs, the output pane title shows live progress with the task
+count and current task. After a failed build, it names the failed task and
+Gradle's failure summary. The status bar also shows how long the last run took
+alongside its exit status.
+
 ## Keys
 
 | Key | Action |
@@ -48,6 +53,7 @@ sources.
 | `c` | cancel the running build or task discovery (SIGINT, then SIGTERM, then SIGKILL) |
 | `r` | rerun the last task with the current arguments |
 | `t` | show or hide internal/undescribed tasks |
+| `p` | pin or unpin the selected task |
 | `R` | refresh task discovery, bypassing the cache |
 | `Tab` | focus the task list or the output pane |
 | `j` `k` / `Up` `Down` | move selection, or scroll the focused pane |
@@ -65,7 +71,8 @@ Extra arguments are passed straight to Gradle with no shell in between, so
 Nothing is written into the project source tree. The init script and the JSON
 task dump live in a temporary directory and are deleted afterwards. The cache
 lives in the platform cache directory, normally
-`~/.cache/gradle-tui/tasks-<hash>.json` on Linux and Termux.
+`~/.cache/gradle-tui/tasks-<hash>.json` on Linux and Termux. Pinned and recent
+tasks are stored per project beside it in `usage-<hash>.json`.
 
 Gradle itself still creates `.gradle/` when it configures a build, and
 `build/` when a task runs, exactly as it does for `gradle tasks`.

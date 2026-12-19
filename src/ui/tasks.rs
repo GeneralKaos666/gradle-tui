@@ -16,15 +16,15 @@ pub struct TaskRow<'a> {
 }
 
 pub fn visible_rows<'a>(
-    tasks: &[&'a Task],
+    entries: &[(String, &'a Task)],
     selected: usize,
     height: usize,
 ) -> (Vec<TaskRow<'a>>, usize) {
     let mut total = 0usize;
     let mut selected_row = 0usize;
     let mut last: Option<&str> = None;
-    for (index, task) in tasks.iter().enumerate() {
-        let label = task.group_label();
+    for (index, (label, _task)) in entries.iter().enumerate() {
+        let label = label.as_str();
         if last != Some(label) {
             total += 1;
             last = Some(label);
@@ -44,8 +44,8 @@ pub fn visible_rows<'a>(
     let mut rows = Vec::new();
     let mut row = 0usize;
     last = None;
-    for (index, task) in tasks.iter().enumerate() {
-        let label = task.group_label();
+    for (index, (label, task)) in entries.iter().enumerate() {
+        let label = label.as_str();
         if last != Some(label) {
             if row >= start && rows.len() < height {
                 rows.push(TaskRow {
@@ -60,7 +60,7 @@ pub fn visible_rows<'a>(
         if row >= start && rows.len() < height {
             rows.push(TaskRow {
                 label: None,
-                task: Some(task),
+                task: Some(*task),
                 selected: index == selected,
             });
         }
@@ -114,13 +114,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let tasks = app.filtered();
+    let entries = app.display_rows();
     let inner_width = inner.width as usize;
     let content_height = inner.height.saturating_sub(1) as usize;
     let name_width = (inner_width / 2).clamp(4, 40);
     let desc_width = inner_width.saturating_sub(name_width + 4);
 
-    let (visible_rows, _total) = visible_rows(&tasks, app.selected, content_height);
+    let (visible_rows, _total) = visible_rows(&entries, app.selected, content_height);
     let mut rows: Vec<Line> = Vec::new();
     for row in visible_rows {
         if let Some(label) = row.label {
@@ -160,7 +160,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    if tasks.is_empty() {
+    if entries.is_empty() {
         let message = if app.filter.is_empty() {
             match app.state {
                 crate::app::State::Discovering => "loading tasks…",
@@ -176,7 +176,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     if inner.height > 1 {
         let count = Line::from(Span::styled(
-            format!("{} of {} tasks", tasks.len(), app.tasks.tasks.len()),
+            format!("{} of {} tasks", entries.len(), app.tasks.tasks.len()),
             theme::muted(),
         ));
         let y = inner.y + inner.height - 1;
@@ -233,8 +233,11 @@ mod tests {
                 internal: false,
             })
             .collect();
-        let refs: Vec<&Task> = tasks.iter().collect();
-        let (rows, total) = visible_rows(&refs, 9_999, 8);
+        let entries: Vec<(String, &Task)> = tasks
+            .iter()
+            .map(|task| ("build".to_string(), task))
+            .collect();
+        let (rows, total) = visible_rows(&entries, 9_999, 8);
         assert_eq!(total, 10_001);
         assert!(rows.len() <= 8, "built {} rows", rows.len());
         assert!(
@@ -288,6 +291,23 @@ mod tests {
     fn ungrouped_described_task_stays_visible() {
         let text = render(&app(), 100, 20);
         assert!(text.contains(":app:notes"), "got:\n{text}");
+    }
+
+    #[test]
+    fn renders_pinned_and_recent_sections_and_counts_tasks_once() {
+        let mut a = app();
+        a.usage.toggle_pin(":app:notes");
+        a.usage.record(":app:assembleDebug", 10);
+        let text = render(&a, 100, 20);
+        assert!(text.contains("Pinned"), "got:\n{text}");
+        assert!(text.contains("Recent"), "got:\n{text}");
+        assert_eq!(text.matches(":app:notes").count(), 1, "got:\n{text}");
+        assert_eq!(
+            text.matches(":app:assembleDebug").count(),
+            1,
+            "got:\n{text}"
+        );
+        assert!(text.contains("3 of 4 tasks"), "got:\n{text}");
     }
 
     #[test]

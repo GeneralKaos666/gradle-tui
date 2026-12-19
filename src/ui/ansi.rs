@@ -168,6 +168,13 @@ pub fn parse(bytes: &[u8]) -> Vec<Span<'static>> {
     spans
 }
 
+pub fn plain_text(bytes: &[u8]) -> String {
+    parse(bytes)
+        .into_iter()
+        .map(|span| span.content.into_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +241,13 @@ mod tests {
     fn dcs_and_apc_payloads_are_dropped() {
         assert_eq!(text(&parse(b"\x1bPpayload\x1b\\hi")), "hi");
         assert_eq!(text(&parse(b"\x1b_payload\x1b\\hi")), "hi");
+    }
+
+    #[test]
+    fn plain_text_strips_sgr_and_osc_sequences() {
+        assert_eq!(
+            super::plain_text(b"\x1b[31mred\x1b[0m \x1b]0;title\x07plain"),
+            "red plain"
+        );
     }
 }

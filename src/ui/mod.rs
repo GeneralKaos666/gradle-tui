@@ -131,6 +131,13 @@ $ ./gradlew assemble  focus: tasks  / search  enter run  a args  c cancel  r rer
         assert!(text.contains("rerun"), "got:\n{text}");
         assert!(text.contains("refresh"), "got:\n{text}");
         assert!(text.contains("Ctrl-C"), "got:\n{text}");
+        assert!(
+            text.lines().any(|line| {
+                let row = line.trim().trim_matches('│').trim_start();
+                row.starts_with('p') && row.contains("pin")
+            }),
+            "missing p key row, got:\n{text}"
+        );
     }
 
     #[test]

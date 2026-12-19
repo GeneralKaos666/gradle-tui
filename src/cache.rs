@@ -79,12 +79,11 @@ impl Cache {
     }
 
     pub fn path(&self, root: &Path) -> PathBuf {
-        let absolute = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let mut hasher = Sha256::new();
-        hasher.update(absolute.as_os_str().as_encoded_bytes());
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        self.base.join(format!("tasks-{hex}.json"))
+        self.base.join(format!("tasks-{}.json", project_key(root)))
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
     }
 
     #[cfg(test)]
@@ -141,6 +140,14 @@ impl Cache {
             .with_context(|| format!("moving cache into {}", path.display()))?;
         Ok(())
     }
+}
+
+pub fn project_key(root: &Path) -> String {
+    let absolute = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(absolute.as_os_str().as_encoded_bytes());
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn mtime_nanos(path: &Path) -> u64 {
@@ -262,6 +269,26 @@ mod tests {
         assert!(p1.to_string_lossy().starts_with('/'));
         assert!(!p1.to_string_lossy().contains("proj"));
         assert!(p1.to_string_lossy().ends_with(".json"));
+    }
+
+    #[test]
+    fn project_key_is_stable_hex_and_cache_base_is_exposed() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().join("cache");
+        let cache = Cache::new(base.clone());
+        let key = crate::cache::project_key(dir.path());
+        assert_eq!(key, crate::cache::project_key(dir.path()));
+        assert_eq!(key.len(), 64);
+        assert!(
+            key.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_eq!(cache.base(), base.as_path());
+        assert!(
+            cache
+                .path(dir.path())
+                .ends_with(format!("tasks-{key}.json"))
+        );
     }
 
     #[test]

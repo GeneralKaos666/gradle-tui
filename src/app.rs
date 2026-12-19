@@ -1,14 +1,18 @@
 use std::cell::RefCell;
-use std::time::Instant;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::gradle::discovery::DiscoveryOutput;
 use crate::gradle::project::Project;
 use crate::gradle::runner::{RunSpec, RunnerMsg, tokenize_args};
 use crate::input::{Action, InputMode};
+use crate::insight::BuildInsight;
 use crate::model::{ExitInfo, Task, TaskList};
 use crate::ui::log::LogBuffer;
+use crate::usage::{Usage, UsageStore};
 
 pub const LOG_CAPACITY: usize = 10_000;
+pub const RECENT_LIMIT: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -33,11 +37,16 @@ pub enum Focus {
     Log,
 }
 
+struct ViewRow {
+    index: usize,
+    section: String,
+}
+
 struct FilterCache {
     query: String,
     show_internal: bool,
     tasks_len: usize,
-    indices: Vec<usize>,
+    rows: Vec<ViewRow>,
 }
 
 pub struct App {
@@ -65,6 +74,10 @@ pub struct App {
     pub refresh_requested: bool,
     pub cancel_discovery_requested: bool,
     pub args_dirty: bool,
+    pub usage: Usage,
+    pub insight: BuildInsight,
+    pub duration: Option<Duration>,
+    usage_store: Option<UsageStore>,
     filter_cache: RefCell<Option<FilterCache>>,
 }
 
@@ -95,8 +108,61 @@ impl App {
             refresh_requested: false,
             cancel_discovery_requested: false,
             args_dirty: false,
+            usage: Usage::default(),
+            insight: BuildInsight::default(),
+            duration: None,
+            usage_store: None,
             filter_cache: RefCell::new(None),
         }
+    }
+
+    pub fn attach_usage_store(&mut self, store: UsageStore) {
+        self.usage_store = Some(store);
+    }
+
+    pub fn load_usage(&mut self, root: &Path) {
+        self.usage = match &self.usage_store {
+            Some(store) => store.load(root),
+            None => Usage::default(),
+        };
+        self.invalidate_filter();
+    }
+
+    pub fn reset_for_project_change(&mut self) {
+        self.tasks = TaskList::default();
+        self.selected = 0;
+        self.invalidate_filter();
+    }
+
+    pub fn record_task_run(&mut self, path: &str, now: u64) {
+        let previous = self.selected_path();
+        self.usage.record(path, now);
+        self.save_usage();
+        self.invalidate_filter();
+        self.restore_selection(previous.as_deref());
+    }
+
+    fn save_usage(&self) {
+        if let (Some(store), Some(project)) = (&self.usage_store, &self.project) {
+            let _ = store.store(&project.root, &self.usage);
+        }
+    }
+
+    fn prune_usage(&mut self) {
+        if self.usage.retain_paths(&self.tasks) {
+            self.save_usage();
+            self.invalidate_filter();
+        }
+    }
+
+    fn toggle_selected_pin(&mut self) {
+        let previous = self.selected_path();
+        if let Some(path) = &previous {
+            self.usage.toggle_pin(path);
+            self.save_usage();
+            self.invalidate_filter();
+        }
+        self.restore_selection(previous.as_deref());
     }
 
     pub fn on_resize(&mut self, width: u16, height: u16) {
@@ -119,7 +185,78 @@ impl App {
         ))
     }
 
-    pub fn filtered(&self) -> Vec<&Task> {
+    fn build_rows(&self) -> Vec<ViewRow> {
+        if !self.filter.trim().is_empty() {
+            return self
+                .tasks
+                .filter_indices(&self.filter)
+                .into_iter()
+                .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
+                .map(|index| ViewRow {
+                    index,
+                    section: self.tasks.tasks[index].group_label().to_string(),
+                })
+                .collect();
+        }
+        let visible: Vec<usize> = (0..self.tasks.tasks.len())
+            .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
+            .collect();
+        let pinned: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|index| self.usage.is_pinned(&self.tasks.tasks[*index].path))
+            .collect();
+        let mut recent: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|index| {
+                let path = &self.tasks.tasks[*index].path;
+                !self.usage.is_pinned(path)
+                    && self
+                        .usage
+                        .entry(path)
+                        .is_some_and(|entry| entry.run_count > 0 && entry.last_run > 0)
+            })
+            .collect();
+        recent.sort_by_key(|&index| {
+            let last_run = self
+                .usage
+                .entry(&self.tasks.tasks[index].path)
+                .map(|entry| entry.last_run)
+                .unwrap_or(0);
+            (std::cmp::Reverse(last_run), index)
+        });
+        recent.truncate(RECENT_LIMIT);
+        let mut promoted = vec![false; self.tasks.tasks.len()];
+        for &index in pinned.iter().chain(&recent) {
+            promoted[index] = true;
+        }
+        let mut rows = Vec::with_capacity(visible.len());
+        for &index in &pinned {
+            rows.push(ViewRow {
+                index,
+                section: "Pinned".to_string(),
+            });
+        }
+        for &index in &recent {
+            rows.push(ViewRow {
+                index,
+                section: "Recent".to_string(),
+            });
+        }
+        for &index in &visible {
+            if promoted[index] {
+                continue;
+            }
+            rows.push(ViewRow {
+                index,
+                section: self.tasks.tasks[index].group_label().to_string(),
+            });
+        }
+        rows
+    }
+
+    fn ensure_filter_cache(&self) {
         let mut cache = self.filter_cache.borrow_mut();
         let fresh = matches!(
             cache.as_ref(),
@@ -128,27 +265,43 @@ impl App {
                     && cached.show_internal == self.show_internal
                     && cached.tasks_len == self.tasks.tasks.len()
         );
-        if !fresh {
-            let indices = self
-                .tasks
-                .filter_indices(&self.filter)
-                .into_iter()
-                .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
-                .collect();
-            *cache = Some(FilterCache {
-                query: self.filter.clone(),
-                show_internal: self.show_internal,
-                tasks_len: self.tasks.tasks.len(),
-                indices,
-            });
+        if fresh {
+            return;
         }
+        let rows = self.build_rows();
+        *cache = Some(FilterCache {
+            query: self.filter.clone(),
+            show_internal: self.show_internal,
+            tasks_len: self.tasks.tasks.len(),
+            rows,
+        });
+    }
+
+    pub fn filtered(&self) -> Vec<&Task> {
+        self.ensure_filter_cache();
+        let cache = self.filter_cache.borrow();
         cache
             .as_ref()
             .map(|cached| {
                 cached
-                    .indices
+                    .rows
                     .iter()
-                    .map(|index| &self.tasks.tasks[*index])
+                    .map(|row| &self.tasks.tasks[row.index])
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn display_rows(&self) -> Vec<(String, &Task)> {
+        self.ensure_filter_cache();
+        let cache = self.filter_cache.borrow();
+        cache
+            .as_ref()
+            .map(|cached| {
+                cached
+                    .rows
+                    .iter()
+                    .map(|row| (row.section.clone(), &self.tasks.tasks[row.index]))
                     .collect()
             })
             .unwrap_or_default()
@@ -156,6 +309,12 @@ impl App {
 
     fn invalidate_filter(&self) {
         *self.filter_cache.borrow_mut() = None;
+    }
+
+    fn restore_selection(&mut self, path: Option<&str>) {
+        self.selected = path
+            .and_then(|path| self.filtered().iter().position(|task| task.path == path))
+            .unwrap_or(0);
     }
 
     pub fn mode(&self) -> InputMode {
@@ -208,6 +367,8 @@ impl App {
         self.pending_run = Some(spec);
         self.started = Some(Instant::now());
         self.exit = None;
+        self.insight = BuildInsight::default();
+        self.duration = None;
         self.state = State::Running;
         self.notice = None;
         self.quit_armed_at = None;
@@ -333,6 +494,7 @@ impl App {
                 self.show_internal = !self.show_internal;
                 self.clamp_selection();
             }
+            Action::TogglePin => self.toggle_selected_pin(),
             Action::Refresh => {
                 if self.is_running() {
                     self.notice =
@@ -409,9 +571,8 @@ impl App {
                 if !self.is_running() {
                     self.state = State::Browsing;
                 }
-                self.selected = previous
-                    .and_then(|path| self.filtered().iter().position(|task| task.path == path))
-                    .unwrap_or(0);
+                self.prune_usage();
+                self.restore_selection(previous.as_deref());
                 self.notice = output.warning;
             }
             Err(error) => {
@@ -444,11 +605,19 @@ impl App {
     pub fn handle_runner_msg(&mut self, msg: RunnerMsg) {
         match msg {
             RunnerMsg::Spawned { command } => {
+                let path = self.run.as_ref().map(|run| run.task_path.clone());
+                if let Some(path) = path {
+                    self.record_task_run(&path, crate::usage::unix_now());
+                }
                 self.command = Some(command);
                 self.notice = None;
             }
-            RunnerMsg::Log(line) => self.log.push_line(line.bytes, line.replace),
+            RunnerMsg::Log(line) => {
+                self.insight.observe(&line.bytes);
+                self.log.push_line(line.bytes, line.replace);
+            }
             RunnerMsg::Finished(exit) => {
+                self.duration = self.started.map(|started| started.elapsed());
                 self.exit = Some(exit);
                 self.state = State::Browsing;
                 let finished_run = self.run.take();
@@ -481,7 +650,10 @@ pub enum Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gradle::project::EntryPoint;
     use crate::model::{LogLine, LogStream};
+    use crate::usage::{Usage, UsageStore};
+    use tempfile::TempDir;
 
     const TASKS: &str = r#"{"schema":1,"root":"/p","tasks":[
       {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false},
@@ -494,6 +666,105 @@ mod tests {
             warning: None,
         }));
         app
+    }
+
+    fn app_with_usage(dir: &TempDir) -> (App, std::path::PathBuf, std::path::PathBuf) {
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let cache_dir = dir.path().join("cache");
+        let mut app = app();
+        app.project = Some(Project {
+            root: root.clone(),
+            entry: EntryPoint::Wrapper(root.join("gradlew")),
+        });
+        app.attach_usage_store(UsageStore::new(cache_dir.clone()));
+        app.load_usage(&root);
+        (app, root, cache_dir)
+    }
+
+    #[test]
+    fn spawned_run_records_usage_and_saves() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::Spawned {
+            command: "./gradlew :app:test".into(),
+        });
+        let entry = app.usage.entry(":app:test").expect("recorded");
+        assert_eq!(entry.run_count, 1);
+        assert!(entry.last_run > 0);
+        let saved = UsageStore::new(cache_dir).load(&root);
+        assert_eq!(saved.entry(":app:test").unwrap().run_count, 1);
+    }
+
+    #[test]
+    fn failed_start_does_not_record_usage() {
+        let mut app = app();
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::FailedToStart("boom".into()));
+        assert!(app.usage.entry(":app:test").is_none());
+    }
+
+    #[test]
+    fn toggle_pin_action_updates_usage_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.selected = 1; // :app:test in TASKS
+        app.apply(Action::TogglePin);
+        assert!(app.usage.is_pinned(":app:test"));
+        assert!(
+            UsageStore::new(cache_dir.clone())
+                .load(&root)
+                .is_pinned(":app:test")
+        );
+        app.apply(Action::TogglePin);
+        assert!(app.usage.entry(":app:test").is_none());
+    }
+
+    #[test]
+    fn discovery_prunes_stale_usage_paths_and_saves() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.usage.record(":app:test", 10);
+        app.usage.record(":gone", 20);
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(TASKS.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        assert!(app.usage.entry(":app:test").is_some());
+        assert!(app.usage.entry(":gone").is_none());
+        let saved = UsageStore::new(cache_dir).load(&root);
+        assert!(saved.entry(":app:test").is_some());
+        assert!(saved.entry(":gone").is_none());
+    }
+
+    #[test]
+    fn load_usage_hydrates_from_store() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        let mut seeded = Usage::default();
+        seeded.record(":app:test", 123);
+        UsageStore::new(cache_dir).store(&root, &seeded).unwrap();
+        app.load_usage(&root);
+        assert_eq!(app.usage.entry(":app:test").unwrap().last_run, 123);
+    }
+
+    #[test]
+    fn project_change_reset_clears_tasks_selection_and_filter_cache() {
+        let mut app = app();
+        app.selected = 1;
+        app.filter = "test".into();
+        app.invalidate_filter();
+        app.reset_for_project_change();
+        assert!(app.tasks.tasks.is_empty());
+        assert_eq!(app.selected, 0);
+        assert!(app.display_rows().is_empty());
     }
 
     #[test]
@@ -1017,5 +1288,180 @@ mod tests {
         assert!(!app.show_internal);
         app.apply(Action::ToggleInternal);
         assert!(app.show_internal);
+    }
+
+    #[test]
+    fn pinned_and_recent_sections_promote_without_duplicates_and_cap_recent() {
+        let mut app = app();
+        app.tasks = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"a","path":":a","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"b","path":":b","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"c","path":":c","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"d","path":":d","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"e","path":":e","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"f","path":":f","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"g","path":":g","group":"build","description":null,"internal":false}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        app.usage.toggle_pin(":c");
+        for (path, ts) in [
+            (":a", 10),
+            (":g", 70),
+            (":b", 60),
+            (":d", 50),
+            (":e", 40),
+            (":f", 30),
+        ] {
+            app.usage.record(path, ts);
+        }
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+        let paths: Vec<&str> = rows.iter().map(|(_, task)| task.path.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Pinned", "Recent", "Recent", "Recent", "Recent", "Recent", "build"
+            ]
+        );
+        assert_eq!(paths, vec![":c", ":g", ":b", ":d", ":e", ":f", ":a"]);
+        assert_eq!(paths.len(), 7);
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            7
+        );
+    }
+
+    #[test]
+    fn zero_last_run_record_is_not_recent() {
+        let mut app = app();
+        app.usage.record(":assemble", 0);
+        app.invalidate_filter();
+        assert_eq!(app.display_rows()[0].0, "build");
+    }
+
+    #[test]
+    fn recent_ties_keep_normal_task_order() {
+        let mut app = app();
+        app.usage.record(":assemble", 50);
+        app.usage.record(":app:test", 50);
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        assert_eq!(rows[0].0, "Recent");
+        assert_eq!(rows[0].1.path, ":assemble");
+        assert_eq!(rows[1].0, "Recent");
+        assert_eq!(rows[1].1.path, ":app:test");
+    }
+
+    #[test]
+    fn filter_query_suppresses_promoted_sections() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.usage.toggle_pin(":app:test");
+        app.invalidate_filter();
+        app.filter = ":app:test".into();
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "verification");
+    }
+
+    #[test]
+    fn pinned_internal_task_obeys_internal_toggle() {
+        let mut app = app();
+        app.tasks = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false},
+              {"projectPath":":app","name":"help","path":":app:help","group":null,"description":null,"internal":true}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        app.usage.toggle_pin(":app:help");
+        app.invalidate_filter();
+        assert!(
+            app.display_rows()
+                .iter()
+                .all(|(_, task)| task.path != ":app:help")
+        );
+        app.apply(Action::ToggleInternal);
+        let rows = app.display_rows();
+        assert_eq!(rows[0].0, "Pinned");
+        assert_eq!(rows[0].1.path, ":app:help");
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, task)| task.path == ":app:help")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn pin_toggle_preserves_selection_path_across_reorder() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.apply(Action::TogglePin);
+        assert_eq!(app.filtered()[app.selected].path, ":app:test");
+    }
+
+    #[test]
+    fn recording_a_run_preserves_selected_path_across_reorder() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.record_task_run(":assemble", 10);
+        assert_eq!(app.filtered()[app.selected].path, ":app:test");
+    }
+
+    #[test]
+    fn new_run_resets_insight_and_duration() {
+        let mut app = app();
+        app.insight.failed_task = Some(":old".into());
+        app.duration = Some(std::time::Duration::from_secs(9));
+        app.apply(Action::RunSelected);
+        assert_eq!(app.insight, crate::insight::BuildInsight::default());
+        assert!(app.duration.is_none());
+    }
+
+    #[test]
+    fn log_messages_update_insight_and_keep_log_bytes() {
+        let mut app = app();
+        let bytes = b"\x1b[31m> Task :app:test FAILED\x1b[0m".to_vec();
+        app.handle_runner_msg(RunnerMsg::Log(LogLine {
+            stream: LogStream::Stdout,
+            bytes: bytes.clone(),
+            replace: false,
+        }));
+        assert_eq!(app.insight.failed_task.as_deref(), Some(":app:test"));
+        assert_eq!(app.log.visible(1)[0], bytes.as_slice());
+    }
+
+    #[test]
+    fn finished_run_stores_duration_and_keeps_failure_insight() {
+        let mut app = app();
+        app.state = State::Running;
+        app.started = Some(std::time::Instant::now() - Duration::from_millis(50));
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::Log(LogLine {
+            stream: LogStream::Stdout,
+            bytes: b"> Task :app:test FAILED".to_vec(),
+            replace: false,
+        }));
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(1),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
+        let duration = app.duration.expect("duration recorded");
+        assert!(
+            duration >= Duration::from_millis(40),
+            "duration was {duration:?}"
+        );
+        assert_eq!(app.insight.failed_task.as_deref(), Some(":app:test"));
+        assert!(matches!(app.state, State::Browsing));
     }
 }
