@@ -4,6 +4,8 @@ mod gradle;
 mod input;
 mod model;
 mod ui;
+#[allow(dead_code)]
+mod usage;
 
 use std::io::Stdout;
 use std::path::PathBuf;
