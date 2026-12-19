@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("/", "search tasks"),
     ("Enter", "run selected task"),
     ("a", "edit extra gradle args"),
@@ -13,6 +13,7 @@ const KEYS: [(&str, &str); 14] = [
     ("Ctrl-C", "cancel the running build or discovery"),
     ("r", "rerun last task"),
     ("t", "toggle internal tasks"),
+    ("p", "pin or unpin selected task"),
     ("R", "refresh task discovery"),
     ("Tab", "focus list or output"),
     ("j / k", "move selection or scroll"),

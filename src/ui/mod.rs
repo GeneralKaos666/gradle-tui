@@ -131,6 +131,7 @@ $ ./gradlew assemble  focus: tasks  / search  enter run  a args  c cancel  r rer
         assert!(text.contains("rerun"), "got:\n{text}");
         assert!(text.contains("refresh"), "got:\n{text}");
         assert!(text.contains("Ctrl-C"), "got:\n{text}");
+        assert!(text.contains("pin"), "got:\n{text}");
     }
 
     #[test]

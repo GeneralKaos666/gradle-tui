@@ -11,6 +11,7 @@ use crate::ui::log::LogBuffer;
 use crate::usage::{Usage, UsageStore};
 
 pub const LOG_CAPACITY: usize = 10_000;
+pub const RECENT_LIMIT: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -35,11 +36,16 @@ pub enum Focus {
     Log,
 }
 
+struct ViewRow {
+    index: usize,
+    section: String,
+}
+
 struct FilterCache {
     query: String,
     show_internal: bool,
     tasks_len: usize,
-    indices: Vec<usize>,
+    rows: Vec<ViewRow>,
 }
 
 pub struct App {
@@ -118,9 +124,11 @@ impl App {
     }
 
     pub fn record_task_run(&mut self, path: &str, now: u64) {
+        let previous = self.selected_path();
         self.usage.record(path, now);
         self.save_usage();
         self.invalidate_filter();
+        self.restore_selection(previous.as_deref());
     }
 
     fn save_usage(&self) {
@@ -137,11 +145,13 @@ impl App {
     }
 
     fn toggle_selected_pin(&mut self) {
-        if let Some(path) = self.selected_path() {
-            self.usage.toggle_pin(&path);
+        let previous = self.selected_path();
+        if let Some(path) = &previous {
+            self.usage.toggle_pin(path);
             self.save_usage();
             self.invalidate_filter();
         }
+        self.restore_selection(previous.as_deref());
     }
 
     pub fn on_resize(&mut self, width: u16, height: u16) {
@@ -164,7 +174,74 @@ impl App {
         ))
     }
 
-    pub fn filtered(&self) -> Vec<&Task> {
+    fn build_rows(&self) -> Vec<ViewRow> {
+        if !self.filter.trim().is_empty() {
+            return self
+                .tasks
+                .filter_indices(&self.filter)
+                .into_iter()
+                .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
+                .map(|index| ViewRow {
+                    index,
+                    section: self.tasks.tasks[index].group_label().to_string(),
+                })
+                .collect();
+        }
+        let visible: Vec<usize> = (0..self.tasks.tasks.len())
+            .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
+            .collect();
+        let pinned: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|index| self.usage.is_pinned(&self.tasks.tasks[*index].path))
+            .collect();
+        let mut recent: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|index| {
+                let path = &self.tasks.tasks[*index].path;
+                !self.usage.is_pinned(path)
+                    && self
+                        .usage
+                        .entry(path)
+                        .is_some_and(|entry| entry.run_count > 0 && entry.last_run > 0)
+            })
+            .collect();
+        recent.sort_by_key(|&index| {
+            let last_run = self
+                .usage
+                .entry(&self.tasks.tasks[index].path)
+                .map(|entry| entry.last_run)
+                .unwrap_or(0);
+            (std::cmp::Reverse(last_run), index)
+        });
+        recent.truncate(RECENT_LIMIT);
+        let mut rows = Vec::with_capacity(visible.len());
+        for &index in &pinned {
+            rows.push(ViewRow {
+                index,
+                section: "Pinned".to_string(),
+            });
+        }
+        for &index in &recent {
+            rows.push(ViewRow {
+                index,
+                section: "Recent".to_string(),
+            });
+        }
+        for &index in &visible {
+            if pinned.contains(&index) || recent.contains(&index) {
+                continue;
+            }
+            rows.push(ViewRow {
+                index,
+                section: self.tasks.tasks[index].group_label().to_string(),
+            });
+        }
+        rows
+    }
+
+    fn ensure_filter_cache(&self) {
         let mut cache = self.filter_cache.borrow_mut();
         let fresh = matches!(
             cache.as_ref(),
@@ -173,27 +250,43 @@ impl App {
                     && cached.show_internal == self.show_internal
                     && cached.tasks_len == self.tasks.tasks.len()
         );
-        if !fresh {
-            let indices = self
-                .tasks
-                .filter_indices(&self.filter)
-                .into_iter()
-                .filter(|index| self.show_internal || !self.tasks.tasks[*index].internal)
-                .collect();
-            *cache = Some(FilterCache {
-                query: self.filter.clone(),
-                show_internal: self.show_internal,
-                tasks_len: self.tasks.tasks.len(),
-                indices,
-            });
+        if fresh {
+            return;
         }
+        let rows = self.build_rows();
+        *cache = Some(FilterCache {
+            query: self.filter.clone(),
+            show_internal: self.show_internal,
+            tasks_len: self.tasks.tasks.len(),
+            rows,
+        });
+    }
+
+    pub fn filtered(&self) -> Vec<&Task> {
+        self.ensure_filter_cache();
+        let cache = self.filter_cache.borrow();
         cache
             .as_ref()
             .map(|cached| {
                 cached
-                    .indices
+                    .rows
                     .iter()
-                    .map(|index| &self.tasks.tasks[*index])
+                    .map(|row| &self.tasks.tasks[row.index])
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn display_rows(&self) -> Vec<(String, &Task)> {
+        self.ensure_filter_cache();
+        let cache = self.filter_cache.borrow();
+        cache
+            .as_ref()
+            .map(|cached| {
+                cached
+                    .rows
+                    .iter()
+                    .map(|row| (row.section.clone(), &self.tasks.tasks[row.index]))
                     .collect()
             })
             .unwrap_or_default()
@@ -201,6 +294,12 @@ impl App {
 
     fn invalidate_filter(&self) {
         *self.filter_cache.borrow_mut() = None;
+    }
+
+    fn restore_selection(&mut self, path: Option<&str>) {
+        self.selected = path
+            .and_then(|path| self.filtered().iter().position(|task| task.path == path))
+            .unwrap_or(0);
     }
 
     pub fn mode(&self) -> InputMode {
@@ -456,9 +555,7 @@ impl App {
                     self.state = State::Browsing;
                 }
                 self.prune_usage();
-                self.selected = previous
-                    .and_then(|path| self.filtered().iter().position(|task| task.path == path))
-                    .unwrap_or(0);
+                self.restore_selection(previous.as_deref());
                 self.notice = output.warning;
             }
             Err(error) => {
@@ -1161,5 +1258,128 @@ mod tests {
         assert!(!app.show_internal);
         app.apply(Action::ToggleInternal);
         assert!(app.show_internal);
+    }
+
+    #[test]
+    fn pinned_and_recent_sections_promote_without_duplicates_and_cap_recent() {
+        let mut app = app();
+        app.tasks = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"a","path":":a","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"b","path":":b","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"c","path":":c","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"d","path":":d","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"e","path":":e","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"f","path":":f","group":"build","description":null,"internal":false},
+              {"projectPath":":","name":"g","path":":g","group":"build","description":null,"internal":false}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        app.usage.toggle_pin(":c");
+        for (path, ts) in [
+            (":a", 10),
+            (":g", 70),
+            (":b", 60),
+            (":d", 50),
+            (":e", 40),
+            (":f", 30),
+        ] {
+            app.usage.record(path, ts);
+        }
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+        let paths: Vec<&str> = rows.iter().map(|(_, task)| task.path.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Pinned", "Recent", "Recent", "Recent", "Recent", "Recent", "build"
+            ]
+        );
+        assert_eq!(paths, vec![":c", ":g", ":b", ":d", ":e", ":f", ":a"]);
+        assert_eq!(paths.len(), 7);
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            7
+        );
+    }
+
+    #[test]
+    fn zero_last_run_record_is_not_recent() {
+        let mut app = app();
+        app.usage.record(":assemble", 0);
+        app.invalidate_filter();
+        assert_eq!(app.display_rows()[0].0, "build");
+    }
+
+    #[test]
+    fn recent_ties_keep_normal_task_order() {
+        let mut app = app();
+        app.usage.record(":assemble", 50);
+        app.usage.record(":app:test", 50);
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        assert_eq!(rows[0].0, "Recent");
+        assert_eq!(rows[0].1.path, ":assemble");
+        assert_eq!(rows[1].0, "Recent");
+        assert_eq!(rows[1].1.path, ":app:test");
+    }
+
+    #[test]
+    fn filter_query_suppresses_promoted_sections() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.usage.toggle_pin(":app:test");
+        app.invalidate_filter();
+        app.filter = ":app:test".into();
+        app.invalidate_filter();
+        let rows = app.display_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "verification");
+    }
+
+    #[test]
+    fn pinned_internal_task_obeys_internal_toggle() {
+        let mut app = app();
+        app.tasks = TaskList::from_json(
+            br#"{"schema":1,"root":"/p","tasks":[
+              {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false},
+              {"projectPath":":app","name":"help","path":":app:help","group":null,"description":null,"internal":true}]}"#,
+        )
+        .unwrap();
+        app.tasks.sorted();
+        app.usage.toggle_pin(":app:help");
+        app.invalidate_filter();
+        assert!(
+            app.display_rows()
+                .iter()
+                .all(|(_, task)| task.path != ":app:help")
+        );
+        app.apply(Action::ToggleInternal);
+        let rows = app.display_rows();
+        assert_eq!(rows[0].0, "Pinned");
+        assert_eq!(rows[0].1.path, ":app:help");
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, task)| task.path == ":app:help")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn pin_toggle_preserves_selection_path_across_reorder() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.apply(Action::TogglePin);
+        assert_eq!(app.filtered()[app.selected].path, ":app:test");
+    }
+
+    #[test]
+    fn recording_a_run_preserves_selected_path_across_reorder() {
+        let mut app = app();
+        app.selected = 1; // :app:test
+        app.record_task_run(":assemble", 10);
+        assert_eq!(app.filtered()[app.selected].path, ":app:test");
     }
 }
