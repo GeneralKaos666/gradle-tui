@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::gradle::discovery::DiscoveryOutput;
 use crate::gradle::project::Project;
 use crate::gradle::runner::{RunSpec, RunnerMsg, tokenize_args};
 use crate::input::{Action, InputMode};
+use crate::insight::BuildInsight;
 use crate::model::{ExitInfo, Task, TaskList};
 use crate::ui::log::LogBuffer;
 use crate::usage::{Usage, UsageStore};
@@ -74,6 +75,8 @@ pub struct App {
     pub cancel_discovery_requested: bool,
     pub args_dirty: bool,
     pub usage: Usage,
+    pub insight: BuildInsight,
+    pub duration: Option<Duration>,
     usage_store: Option<UsageStore>,
     filter_cache: RefCell<Option<FilterCache>>,
 }
@@ -106,6 +109,8 @@ impl App {
             cancel_discovery_requested: false,
             args_dirty: false,
             usage: Usage::default(),
+            insight: BuildInsight::default(),
+            duration: None,
             usage_store: None,
             filter_cache: RefCell::new(None),
         }
@@ -352,6 +357,8 @@ impl App {
         self.pending_run = Some(spec);
         self.started = Some(Instant::now());
         self.exit = None;
+        self.insight = BuildInsight::default();
+        self.duration = None;
         self.state = State::Running;
         self.notice = None;
         self.quit_armed_at = None;
@@ -595,8 +602,12 @@ impl App {
                 self.command = Some(command);
                 self.notice = None;
             }
-            RunnerMsg::Log(line) => self.log.push_line(line.bytes, line.replace),
+            RunnerMsg::Log(line) => {
+                self.insight.observe(&line.bytes);
+                self.log.push_line(line.bytes, line.replace);
+            }
             RunnerMsg::Finished(exit) => {
+                self.duration = self.started.map(|started| started.elapsed());
                 self.exit = Some(exit);
                 self.state = State::Browsing;
                 let finished_run = self.run.take();
@@ -1381,5 +1392,53 @@ mod tests {
         app.selected = 1; // :app:test
         app.record_task_run(":assemble", 10);
         assert_eq!(app.filtered()[app.selected].path, ":app:test");
+    }
+
+    #[test]
+    fn new_run_resets_insight_and_duration() {
+        let mut app = app();
+        app.insight.failed_task = Some(":old".into());
+        app.duration = Some(std::time::Duration::from_secs(9));
+        app.apply(Action::RunSelected);
+        assert_eq!(app.insight, crate::insight::BuildInsight::default());
+        assert!(app.duration.is_none());
+    }
+
+    #[test]
+    fn log_messages_update_insight_and_keep_log_bytes() {
+        let mut app = app();
+        let bytes = b"\x1b[31m> Task :app:test FAILED\x1b[0m".to_vec();
+        app.handle_runner_msg(RunnerMsg::Log(LogLine {
+            stream: LogStream::Stdout,
+            bytes: bytes.clone(),
+            replace: false,
+        }));
+        assert_eq!(app.insight.failed_task.as_deref(), Some(":app:test"));
+        assert_eq!(app.log.visible(1)[0], bytes.as_slice());
+    }
+
+    #[test]
+    fn finished_run_stores_duration_and_keeps_failure_insight() {
+        let mut app = app();
+        app.state = State::Running;
+        app.started = Some(std::time::Instant::now());
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::Log(LogLine {
+            stream: LogStream::Stdout,
+            bytes: b"> Task :app:test FAILED".to_vec(),
+            replace: false,
+        }));
+        app.handle_runner_msg(RunnerMsg::Finished(ExitInfo {
+            code: Some(1),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        }));
+        assert!(app.duration.is_some());
+        assert_eq!(app.insight.failed_task.as_deref(), Some(":app:test"));
+        assert!(matches!(app.state, State::Browsing));
     }
 }

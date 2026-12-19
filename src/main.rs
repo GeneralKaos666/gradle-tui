@@ -2,7 +2,6 @@ mod app;
 mod cache;
 mod gradle;
 mod input;
-#[allow(dead_code)]
 mod insight;
 mod model;
 mod ui;

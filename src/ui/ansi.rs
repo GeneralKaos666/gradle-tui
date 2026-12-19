@@ -168,7 +168,6 @@ pub fn parse(bytes: &[u8]) -> Vec<Span<'static>> {
     spans
 }
 
-#[allow(dead_code)]
 pub fn plain_text(bytes: &[u8]) -> String {
     parse(bytes)
         .into_iter()
