@@ -82,7 +82,6 @@ impl Cache {
         self.base.join(format!("tasks-{}.json", project_key(root)))
     }
 
-    #[allow(dead_code)]
     pub fn base(&self) -> &Path {
         &self.base
     }

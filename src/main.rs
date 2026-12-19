@@ -31,6 +31,7 @@ use crate::gradle::discovery::{DiscoveryOutput, discover_cancellable};
 use crate::gradle::project::find_project;
 use crate::gradle::runner::{CancelPolicy, Runner, RunnerMsg};
 use crate::input::map_key;
+use crate::usage::UsageStore;
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 
 const USAGE: &str = "gradle-tui [PATH]
@@ -325,9 +326,14 @@ impl Discovery {
 fn run_tui(start: PathBuf) -> Result<()> {
     let path_env = std::env::var_os("PATH");
     let cache = Cache::user();
+    let usage_store = UsageStore::new(cache.base().to_path_buf());
     let mut project = find_project(&start, path_env.as_deref());
     let mut app = App::new();
+    app.attach_usage_store(usage_store);
     app.project = project.as_ref().ok().cloned();
+    if let Ok(found) = &project {
+        app.load_usage(&found.root);
+    }
     app.state = State::Discovering;
 
     let signal_set = block_termination_signals().context("blocking termination signals")?;
@@ -364,7 +370,14 @@ fn run_tui(start: PathBuf) -> Result<()> {
                 app.refresh_requested = false;
                 match find_project(&start, path_env.as_deref()) {
                     Ok(found) => {
+                        let root_changed = app
+                            .project
+                            .as_ref()
+                            .is_none_or(|current| current.root != found.root);
                         app.project = Some(found.clone());
+                        if root_changed {
+                            app.load_usage(&found.root);
+                        }
                         project = Ok(found.clone());
                         app.started = Some(std::time::Instant::now());
                         discovery.begin(&found, true);

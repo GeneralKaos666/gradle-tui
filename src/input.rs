@@ -22,6 +22,7 @@ pub enum Action {
     CancelBuild,
     Rerun,
     ToggleInternal,
+    TogglePin,
     Refresh,
     ToggleFocus,
     Up,
@@ -58,6 +59,7 @@ pub fn map_key(key: KeyEvent, mode: InputMode) -> Option<Action> {
             KeyCode::Char('c') => Some(Action::CancelBuild),
             KeyCode::Char('r') => Some(Action::Rerun),
             KeyCode::Char('t') => Some(Action::ToggleInternal),
+            KeyCode::Char('p') => Some(Action::TogglePin),
             KeyCode::Char('R') => Some(Action::Refresh),
             KeyCode::Char('f') => Some(Action::ToggleFollow),
             KeyCode::Char('j') | KeyCode::Down => Some(Action::Down),
@@ -245,6 +247,22 @@ mod tests {
         assert_eq!(
             map_key(key(KeyCode::Char('?')), InputMode::Help),
             Some(Action::CloseHelp)
+        );
+    }
+
+    #[test]
+    fn p_maps_to_toggle_pin_only_in_normal_mode() {
+        assert_eq!(
+            map_key(key(KeyCode::Char('p')), InputMode::Normal),
+            Some(Action::TogglePin)
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('p')), InputMode::Filter),
+            Some(Action::FilterChar('p'))
+        );
+        assert_eq!(
+            map_key(key(KeyCode::Char('p')), InputMode::Args),
+            Some(Action::FilterChar('p'))
         );
     }
 }

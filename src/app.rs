@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::path::Path;
 use std::time::Instant;
 
 use crate::gradle::discovery::DiscoveryOutput;
@@ -7,6 +8,7 @@ use crate::gradle::runner::{RunSpec, RunnerMsg, tokenize_args};
 use crate::input::{Action, InputMode};
 use crate::model::{ExitInfo, Task, TaskList};
 use crate::ui::log::LogBuffer;
+use crate::usage::{Usage, UsageStore};
 
 pub const LOG_CAPACITY: usize = 10_000;
 
@@ -65,6 +67,8 @@ pub struct App {
     pub refresh_requested: bool,
     pub cancel_discovery_requested: bool,
     pub args_dirty: bool,
+    pub usage: Usage,
+    usage_store: Option<UsageStore>,
     filter_cache: RefCell<Option<FilterCache>>,
 }
 
@@ -95,7 +99,48 @@ impl App {
             refresh_requested: false,
             cancel_discovery_requested: false,
             args_dirty: false,
+            usage: Usage::default(),
+            usage_store: None,
             filter_cache: RefCell::new(None),
+        }
+    }
+
+    pub fn attach_usage_store(&mut self, store: UsageStore) {
+        self.usage_store = Some(store);
+    }
+
+    pub fn load_usage(&mut self, root: &Path) {
+        self.usage = match &self.usage_store {
+            Some(store) => store.load(root),
+            None => Usage::default(),
+        };
+        self.invalidate_filter();
+    }
+
+    pub fn record_task_run(&mut self, path: &str, now: u64) {
+        self.usage.record(path, now);
+        self.save_usage();
+        self.invalidate_filter();
+    }
+
+    fn save_usage(&self) {
+        if let (Some(store), Some(project)) = (&self.usage_store, &self.project) {
+            let _ = store.store(&project.root, &self.usage);
+        }
+    }
+
+    fn prune_usage(&mut self) {
+        if self.usage.retain_paths(&self.tasks) {
+            self.save_usage();
+            self.invalidate_filter();
+        }
+    }
+
+    fn toggle_selected_pin(&mut self) {
+        if let Some(path) = self.selected_path() {
+            self.usage.toggle_pin(&path);
+            self.save_usage();
+            self.invalidate_filter();
         }
     }
 
@@ -333,6 +378,7 @@ impl App {
                 self.show_internal = !self.show_internal;
                 self.clamp_selection();
             }
+            Action::TogglePin => self.toggle_selected_pin(),
             Action::Refresh => {
                 if self.is_running() {
                     self.notice =
@@ -409,6 +455,7 @@ impl App {
                 if !self.is_running() {
                     self.state = State::Browsing;
                 }
+                self.prune_usage();
                 self.selected = previous
                     .and_then(|path| self.filtered().iter().position(|task| task.path == path))
                     .unwrap_or(0);
@@ -444,6 +491,10 @@ impl App {
     pub fn handle_runner_msg(&mut self, msg: RunnerMsg) {
         match msg {
             RunnerMsg::Spawned { command } => {
+                let path = self.run.as_ref().map(|run| run.task_path.clone());
+                if let Some(path) = path {
+                    self.record_task_run(&path, crate::usage::unix_now());
+                }
                 self.command = Some(command);
                 self.notice = None;
             }
@@ -481,7 +532,10 @@ pub enum Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gradle::project::EntryPoint;
     use crate::model::{LogLine, LogStream};
+    use crate::usage::{Usage, UsageStore};
+    use tempfile::TempDir;
 
     const TASKS: &str = r#"{"schema":1,"root":"/p","tasks":[
       {"projectPath":":","name":"assemble","path":":assemble","group":"build","description":"B","internal":false},
@@ -494,6 +548,96 @@ mod tests {
             warning: None,
         }));
         app
+    }
+
+    fn app_with_usage(dir: &TempDir) -> (App, std::path::PathBuf, std::path::PathBuf) {
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let cache_dir = dir.path().join("cache");
+        let mut app = app();
+        app.project = Some(Project {
+            root: root.clone(),
+            entry: EntryPoint::Wrapper(root.join("gradlew")),
+        });
+        app.attach_usage_store(UsageStore::new(cache_dir.clone()));
+        app.load_usage(&root);
+        (app, root, cache_dir)
+    }
+
+    #[test]
+    fn spawned_run_records_usage_and_saves() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::Spawned {
+            command: "./gradlew :app:test".into(),
+        });
+        let entry = app.usage.entry(":app:test").expect("recorded");
+        assert_eq!(entry.run_count, 1);
+        assert!(entry.last_run > 0);
+        let saved = UsageStore::new(cache_dir).load(&root);
+        assert_eq!(saved.entry(":app:test").unwrap().run_count, 1);
+    }
+
+    #[test]
+    fn failed_start_does_not_record_usage() {
+        let mut app = app();
+        app.run = Some(RunSpec {
+            task_path: ":app:test".into(),
+            extra_args: vec![],
+        });
+        app.handle_runner_msg(RunnerMsg::FailedToStart("boom".into()));
+        assert!(app.usage.entry(":app:test").is_none());
+    }
+
+    #[test]
+    fn toggle_pin_action_updates_usage_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.selected = 1; // :app:test in TASKS
+        app.apply(Action::TogglePin);
+        assert!(app.usage.is_pinned(":app:test"));
+        assert!(
+            UsageStore::new(cache_dir.clone())
+                .load(&root)
+                .is_pinned(":app:test")
+        );
+        app.apply(Action::TogglePin);
+        assert!(app.usage.entry(":app:test").is_none());
+    }
+
+    #[test]
+    fn discovery_prunes_stale_usage_paths_and_saves() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        app.usage.record(":app:test", 10);
+        app.usage.record(":gone", 20);
+        app.handle_discovery(Ok(DiscoveryOutput {
+            list: TaskList::from_json(TASKS.as_bytes()).unwrap(),
+            warning: None,
+        }));
+        assert!(app.usage.entry(":app:test").is_some());
+        assert!(app.usage.entry(":gone").is_none());
+        assert!(
+            UsageStore::new(cache_dir)
+                .load(&root)
+                .entry(":gone")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn load_usage_hydrates_from_store() {
+        let dir = TempDir::new().unwrap();
+        let (mut app, root, cache_dir) = app_with_usage(&dir);
+        let mut seeded = Usage::default();
+        seeded.record(":app:test", 123);
+        UsageStore::new(cache_dir).store(&root, &seeded).unwrap();
+        app.load_usage(&root);
+        assert_eq!(app.usage.entry(":app:test").unwrap().last_run, 123);
     }
 
     #[test]
