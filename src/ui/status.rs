@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -6,6 +8,15 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Focus, State};
 use crate::ui::theme;
+
+fn format_duration(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
 
 fn single_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ")
@@ -79,13 +90,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     if let Some(exit) = app.exit {
+        let duration = app
+            .duration
+            .map(|d| format!(" in {}", format_duration(d)))
+            .unwrap_or_default();
         if exit.cancelled {
-            let label = if exit.killed {
+            let base = if exit.killed {
                 "  cancelled (killed)"
             } else {
                 "  cancelled"
             };
-            spans.push(Span::styled(label, Style::default().fg(theme::WARNING)));
+            spans.push(Span::styled(
+                format!("{base}{duration}"),
+                Style::default().fg(theme::WARNING),
+            ));
         } else if let Some(code) = exit.code {
             let color = if code == 0 {
                 theme::SUCCESS
@@ -93,12 +111,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 theme::ERROR
             };
             spans.push(Span::styled(
-                format!("  exit {code}"),
+                format!("  exit {code}{duration}"),
                 Style::default().fg(color),
             ));
         } else if let Some(signal) = exit.signal {
             spans.push(Span::styled(
-                format!("  killed by signal {signal}"),
+                format!("  killed by signal {signal}{duration}"),
                 Style::default().fg(theme::ERROR),
             ));
         }
@@ -236,5 +254,59 @@ mod tests {
         a.focus = Focus::Log;
         let text = render(&a, 120, 3);
         assert!(text.contains("focus: log"), "got:\n{text}");
+    }
+
+    #[test]
+    fn formats_duration_in_seconds_and_minutes() {
+        assert_eq!(
+            super::format_duration(std::time::Duration::from_millis(500)),
+            "0s"
+        );
+        assert_eq!(
+            super::format_duration(std::time::Duration::from_secs(0)),
+            "0s"
+        );
+        assert_eq!(
+            super::format_duration(std::time::Duration::from_secs(59)),
+            "59s"
+        );
+        assert_eq!(
+            super::format_duration(std::time::Duration::from_secs(65)),
+            "1m 05s"
+        );
+    }
+
+    #[test]
+    fn shows_duration_with_exit_and_cancel_labels() {
+        let mut a = app();
+        a.exit = Some(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        a.duration = Some(std::time::Duration::from_secs(4));
+        let text = render(&a, 80, 3);
+        assert!(text.contains("exit 0 in 4s"), "got:\n{text}");
+        let mut b = app();
+        b.exit = Some(ExitInfo {
+            code: Some(130),
+            signal: None,
+            cancelled: true,
+            killed: false,
+        });
+        b.duration = Some(std::time::Duration::from_secs(2));
+        let text = render(&b, 80, 3);
+        assert!(text.contains("cancelled in 2s"), "got:\n{text}");
+        let mut c = app();
+        c.exit = Some(ExitInfo {
+            code: None,
+            signal: Some(9),
+            cancelled: false,
+            killed: false,
+        });
+        c.duration = Some(std::time::Duration::from_secs(1));
+        let text = render(&c, 80, 3);
+        assert!(text.contains("killed by signal 9 in 1s"), "got:\n{text}");
     }
 }

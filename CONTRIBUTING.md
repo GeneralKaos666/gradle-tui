@@ -74,6 +74,7 @@ GRADLE_TUI_SMOKE_DIR=~/path/to/project \
 | `src/input.rs` | Key map and input modes |
 | `src/cache.rs` | Per-project task cache and fingerprinting |
 | `src/usage.rs` | Per-project pinned and recent task usage |
+| `src/insight.rs` | Gradle output progress and failure parser |
 | `tests/fixtures/hello/` | Minimal Gradle project used by the smoke tests |
 | `docs/specs/`, `docs/plans/` | Design and implementation records |
 

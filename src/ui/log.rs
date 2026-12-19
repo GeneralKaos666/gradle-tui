@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::app::App;
+use crate::app::{App, State};
 use crate::ui::ansi;
 use crate::ui::theme;
 
@@ -133,7 +133,27 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         format!("{} lines back", app.log.scroll_offset())
     };
-    let block = Block::bordered().title(format!(" Output — {indicator} "));
+    let mut title = format!("Output — {indicator}");
+    if matches!(app.state, State::Running | State::Cancelling) {
+        title.push_str(&format!(" · {} tasks", app.insight.tasks_seen));
+        if let Some(task) = &app.insight.current_task {
+            title.push_str(&format!(" · {task}"));
+        }
+    } else {
+        let failed = app.exit.is_some_and(|exit| {
+            !exit.cancelled && (exit.code.is_some_and(|code| code != 0) || exit.signal.is_some())
+        });
+        if failed {
+            title.push_str(" · FAILED");
+            if let Some(task) = &app.insight.failed_task {
+                title.push_str(&format!(" {task}"));
+            }
+            if let Some(summary) = &app.insight.failure_summary {
+                title.push_str(&format!(" — {summary}"));
+            }
+        }
+    }
+    let block = Block::bordered().title(format!(" {title} "));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -271,5 +291,78 @@ mod tests {
         let text = render(&app, 60, 12);
         assert!(text.contains("line46"), "got:\n{text}");
         assert!(!text.contains("follow on"), "got:\n{text}");
+    }
+
+    #[test]
+    fn running_title_shows_task_count_and_current_task() {
+        let mut app = App::new();
+        app.state = crate::app::State::Running;
+        app.insight.tasks_seen = 3;
+        app.insight.current_task = Some(":app:compileDebugKotlin".into());
+        let text = render(&app, 80, 10);
+        assert!(text.contains("3 tasks"), "got:\n{text}");
+        assert!(text.contains(":app:compileDebugKotlin"), "got:\n{text}");
+    }
+
+    #[test]
+    fn failure_title_shows_failed_task_and_summary() {
+        let mut app = App::new();
+        app.state = crate::app::State::Browsing;
+        app.exit = Some(crate::model::ExitInfo {
+            code: Some(1),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        app.insight.failed_task = Some(":app:test".into());
+        app.insight.failure_summary = Some("Execution failed for task ':app:test'.".into());
+        let text = render(&app, 100, 10);
+        assert!(text.contains("FAILED"), "got:\n{text}");
+        assert!(text.contains(":app:test"), "got:\n{text}");
+        assert!(text.contains("Execution failed for task"), "got:\n{text}");
+    }
+
+    #[test]
+    fn cancelled_run_does_not_show_failure_suffix() {
+        let mut app = App::new();
+        app.exit = Some(crate::model::ExitInfo {
+            code: Some(130),
+            signal: None,
+            cancelled: true,
+            killed: false,
+        });
+        app.insight.failed_task = Some(":app:test".into());
+        let text = render(&app, 80, 10);
+        assert!(!text.contains("FAILED"), "got:\n{text}");
+    }
+
+    #[test]
+    fn successful_run_keeps_normal_title() {
+        let mut app = App::new();
+        app.exit = Some(crate::model::ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        app.insight.failure_summary = Some("stale".into());
+        let text = render(&app, 80, 10);
+        assert!(!text.contains("FAILED"), "got:\n{text}");
+        assert!(!text.contains("stale"), "got:\n{text}");
+    }
+
+    #[test]
+    fn long_failure_title_does_not_panic_on_tiny_frame() {
+        let mut app = App::new();
+        app.exit = Some(crate::model::ExitInfo {
+            code: Some(1),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        app.insight.failed_task = Some(":app:test".into());
+        app.insight.failure_summary = Some("x".repeat(300));
+        let text = render(&app, 20, 5);
+        assert!(!text.is_empty());
     }
 }

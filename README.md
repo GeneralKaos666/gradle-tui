@@ -37,6 +37,11 @@ are cached per project and refreshed when watched build inputs change,
 including nested project files, version catalogs, and buildSrc/build-logic
 sources.
 
+While a build runs, the output pane title shows live progress with the task
+count and current task. After a failed build, it names the failed task and
+Gradle's failure summary. The status bar also shows how long the last run took
+alongside its exit status.
+
 ## Keys
 
 | Key | Action |
