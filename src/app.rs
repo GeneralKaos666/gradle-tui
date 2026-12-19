@@ -128,6 +128,12 @@ impl App {
         self.invalidate_filter();
     }
 
+    pub fn reset_for_project_change(&mut self) {
+        self.tasks = TaskList::default();
+        self.selected = 0;
+        self.invalidate_filter();
+    }
+
     pub fn record_task_run(&mut self, path: &str, now: u64) {
         let previous = self.selected_path();
         self.usage.record(path, now);
@@ -221,6 +227,10 @@ impl App {
             (std::cmp::Reverse(last_run), index)
         });
         recent.truncate(RECENT_LIMIT);
+        let mut promoted = vec![false; self.tasks.tasks.len()];
+        for &index in pinned.iter().chain(&recent) {
+            promoted[index] = true;
+        }
         let mut rows = Vec::with_capacity(visible.len());
         for &index in &pinned {
             rows.push(ViewRow {
@@ -235,7 +245,7 @@ impl App {
             });
         }
         for &index in &visible {
-            if pinned.contains(&index) || recent.contains(&index) {
+            if promoted[index] {
                 continue;
             }
             rows.push(ViewRow {
@@ -729,12 +739,9 @@ mod tests {
         }));
         assert!(app.usage.entry(":app:test").is_some());
         assert!(app.usage.entry(":gone").is_none());
-        assert!(
-            UsageStore::new(cache_dir)
-                .load(&root)
-                .entry(":gone")
-                .is_none()
-        );
+        let saved = UsageStore::new(cache_dir).load(&root);
+        assert!(saved.entry(":app:test").is_some());
+        assert!(saved.entry(":gone").is_none());
     }
 
     #[test]
@@ -746,6 +753,18 @@ mod tests {
         UsageStore::new(cache_dir).store(&root, &seeded).unwrap();
         app.load_usage(&root);
         assert_eq!(app.usage.entry(":app:test").unwrap().last_run, 123);
+    }
+
+    #[test]
+    fn project_change_reset_clears_tasks_selection_and_filter_cache() {
+        let mut app = app();
+        app.selected = 1;
+        app.filter = "test".into();
+        app.invalidate_filter();
+        app.reset_for_project_change();
+        assert!(app.tasks.tasks.is_empty());
+        assert_eq!(app.selected, 0);
+        assert!(app.display_rows().is_empty());
     }
 
     #[test]
@@ -1421,7 +1440,7 @@ mod tests {
     fn finished_run_stores_duration_and_keeps_failure_insight() {
         let mut app = app();
         app.state = State::Running;
-        app.started = Some(std::time::Instant::now());
+        app.started = Some(std::time::Instant::now() - Duration::from_millis(50));
         app.run = Some(RunSpec {
             task_path: ":app:test".into(),
             extra_args: vec![],
@@ -1437,7 +1456,11 @@ mod tests {
             cancelled: false,
             killed: false,
         }));
-        assert!(app.duration.is_some());
+        let duration = app.duration.expect("duration recorded");
+        assert!(
+            duration >= Duration::from_millis(40),
+            "duration was {duration:?}"
+        );
         assert_eq!(app.insight.failed_task.as_deref(), Some(":app:test"));
         assert!(matches!(app.state, State::Browsing));
     }

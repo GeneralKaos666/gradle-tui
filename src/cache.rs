@@ -279,7 +279,10 @@ mod tests {
         let key = crate::cache::project_key(dir.path());
         assert_eq!(key, crate::cache::project_key(dir.path()));
         assert_eq!(key.len(), 64);
-        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(
+            key.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert_eq!(cache.base(), base.as_path());
         assert!(
             cache

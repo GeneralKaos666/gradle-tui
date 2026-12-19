@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -135,9 +136,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     };
     let mut title = format!("Output — {indicator}");
     if matches!(app.state, State::Running | State::Cancelling) {
-        title.push_str(&format!(" · {} tasks", app.insight.tasks_seen));
+        let _ = write!(title, " · {} tasks", app.insight.tasks_seen);
         if let Some(task) = &app.insight.current_task {
-            title.push_str(&format!(" · {task}"));
+            let _ = write!(title, " · {task}");
         }
     } else {
         let failed = app.exit.is_some_and(|exit| {
@@ -146,10 +147,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         if failed {
             title.push_str(" · FAILED");
             if let Some(task) = &app.insight.failed_task {
-                title.push_str(&format!(" {task}"));
+                let _ = write!(title, " {task}");
             }
             if let Some(summary) = &app.insight.failure_summary {
-                title.push_str(&format!(" — {summary}"));
+                let _ = write!(title, " — {summary}");
             }
         }
     }

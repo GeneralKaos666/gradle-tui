@@ -67,7 +67,7 @@ fn cap_summary(text: &str) -> String {
     if text.chars().count() <= SUMMARY_LIMIT {
         return text.to_string();
     }
-    let mut capped: String = text.chars().take(SUMMARY_LIMIT - 1).collect();
+    let mut capped: String = text.chars().take(SUMMARY_LIMIT.saturating_sub(1)).collect();
     capped.push('…');
     capped
 }

@@ -196,6 +196,7 @@ mod tests {
         });
         let text = render(&a, 80, 3);
         assert!(text.contains("cancelled"), "got:\n{text}");
+        assert!(!text.contains(" in "), "unexpected duration:\n{text}");
     }
 
     #[test]
@@ -308,5 +309,39 @@ mod tests {
         c.duration = Some(std::time::Duration::from_secs(1));
         let text = render(&c, 80, 3);
         assert!(text.contains("killed by signal 9 in 1s"), "got:\n{text}");
+        let mut d = app();
+        d.exit = Some(ExitInfo {
+            code: None,
+            signal: None,
+            cancelled: true,
+            killed: true,
+        });
+        d.duration = Some(std::time::Duration::from_secs(3));
+        let text = render(&d, 80, 3);
+        assert!(text.contains("cancelled (killed) in 3s"), "got:\n{text}");
+    }
+
+    #[test]
+    fn shows_exit_without_duration_suffix() {
+        let mut a = app();
+        a.exit = Some(ExitInfo {
+            code: Some(0),
+            signal: None,
+            cancelled: false,
+            killed: false,
+        });
+        let text = render(&a, 80, 3);
+        assert!(text.contains("exit 0"), "got:\n{text}");
+        assert!(!text.contains(" in "), "unexpected duration:\n{text}");
+        let mut b = app();
+        b.exit = Some(ExitInfo {
+            code: None,
+            signal: Some(9),
+            cancelled: false,
+            killed: false,
+        });
+        let text = render(&b, 80, 3);
+        assert!(text.contains("killed by signal 9"), "got:\n{text}");
+        assert!(!text.contains(" in "), "unexpected duration:\n{text}");
     }
 }

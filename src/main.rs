@@ -374,9 +374,12 @@ fn run_tui(start: PathBuf) -> Result<()> {
                             .project
                             .as_ref()
                             .is_none_or(|current| current.root != found.root);
-                        app.project = Some(found.clone());
                         if root_changed {
+                            app.reset_for_project_change();
+                            app.project = Some(found.clone());
                             app.load_usage(&found.root);
+                        } else {
+                            app.project = Some(found.clone());
                         }
                         project = Ok(found.clone());
                         app.started = Some(std::time::Instant::now());
