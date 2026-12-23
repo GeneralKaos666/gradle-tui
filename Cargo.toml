@@ -21,3 +21,15 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 unicode-width = "0.2.3"
+
+[package.metadata.deb]
+maintainer = "GeneralKaos666 <xkiller1177@gmail.com>"
+copyright = "2026, GeneralKaos666"
+
+[package.metadata.deb.variants.termux]
+name = "gradle-tui"
+depends = []
+assets = [
+    ["target/release/gradle-tui", "data/data/com.termux/files/usr/bin/gradle-tui", "755"],
+    ["README.md", "data/data/com.termux/files/usr/share/doc/gradle-tui/README.md", "644"],
+]

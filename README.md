@@ -17,6 +17,18 @@ Or from a checkout:
 cargo install --path .
 ```
 
+On Termux aarch64, build a Termux-native `.deb` (needs `cargo-deb`):
+
+```bash
+scripts/build-termux-deb.sh
+dpkg -i target/debian/gradle-tui_*_aarch64.deb
+```
+
+The script wraps `cargo deb` and repacks for Termux's `aarch64` architecture
+and `$PREFIX` layout. It embeds a `dpkg-sig` signature using your GPG key
+(`git config user.signingkey`, or the first secret key). Plain `cargo deb`
+still builds a standard Linux package.
+
 Requires a Gradle project (a `gradlew` wrapper or `gradle` on `PATH`) and a
 JDK that Gradle itself can use. Linux, macOS, and Termux are supported.
 Windows is not supported yet: the runner relies on Unix process groups and
